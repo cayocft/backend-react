@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { Post } from '../models/post.model.js';
 import { Reaction } from '../models/reaction.model.js';
-import { User } from '../models/user.model.js';
+import { canAccessPost } from '../utils/wallAccess.js';
 
 const validId = (value) => mongoose.isValidObjectId(value);
 
@@ -18,15 +18,22 @@ async function countReactions(postId) {
   return counts;
 }
 
-// GET /api-backend/posts/:postId/reactions  (público)
+// GET /api-backend/posts/:postId/reactions  (público, salvo posts de muro)
 // Devuelve el conteo por tipo + el detalle de cada reacción.
-// user: null → la reacción es anónima (sin iniciar sesión).
+// La ruta usa optionalAuth: posts de muro exigen sesión + membresía.
 export async function listReactions(req, res) {
   const { postId } = req.params;
   if (!validId(postId)) return res.status(400).json({ error: 'ID de post inválido' });
 
-  if (!(await Post.exists({ _id: postId }))) {
-    return res.status(404).json({ error: 'Post no encontrado' });
+  const post = await Post.findById(postId).select('wall');
+  if (!post) return res.status(404).json({ error: 'Post no encontrado' });
+
+  if (post.wall && !(await canAccessPost(post, req.user?.sub))) {
+    return res.status(req.user ? 403 : 401).json({
+      error: req.user
+        ? 'No eres miembro del muro de este post'
+        : 'Este post pertenece a un muro: inicia sesión',
+    });
   }
 
   const reactions = await Reaction.find({ post: postId })
@@ -36,33 +43,32 @@ export async function listReactions(req, res) {
   res.json({ counts: await countReactions(postId), reactions });
 }
 
-// POST /api-backend/posts/:postId/reactions  (público)
-// Body: { "type": "like", "userId": "<id>" }   ← userId es opcional.
-// Sin userId la reacción queda anónima. El autor SÍ puede reaccionar
-// a su propio post.
+// POST /api-backend/posts/:postId/reactions  (requiere token)
+// Body: { "type": "like" }
+// El usuario se toma del token (ya no hay reacciones anónimas).
+// En posts de muro se exige ser miembro. El autor SÍ puede
+// reaccionar a su propio post.
 export async function createReaction(req, res) {
   const { postId } = req.params;
   if (!validId(postId)) return res.status(400).json({ error: 'ID de post inválido' });
 
-  if (!(await Post.exists({ _id: postId }))) {
-    return res.status(404).json({ error: 'Post no encontrado' });
+  const post = await Post.findById(postId).select('wall');
+  if (!post) return res.status(404).json({ error: 'Post no encontrado' });
+
+  if (post.wall && !(await canAccessPost(post, req.user.sub))) {
+    return res.status(403).json({ error: 'No eres miembro del muro de este post' });
   }
 
-  const { type, userId } = req.body;
+  const { type } = req.body;
+  const userId = req.user.sub;
 
-  if (userId != null) {
-    if (!(await User.exists({ _id: userId }))) {
-      return res.status(400).json({ error: 'El userId no corresponde a un usuario existente' });
-    }
-
-    // Un usuario registrado no puede repetir el MISMO tipo en el MISMO post
-    // (pero sí puede usar tipos distintos, ej. like + sad).
-    if (await Reaction.exists({ post: postId, user: userId, type })) {
-      return res.status(409).json({ error: 'Ya reaccionaste a este post con este tipo' });
-    }
+  // Un usuario no puede repetir el MISMO tipo en el MISMO post
+  // (pero sí puede usar tipos distintos, ej. like + sad).
+  if (await Reaction.exists({ post: postId, user: userId, type })) {
+    return res.status(409).json({ error: 'Ya reaccionaste a este post con este tipo' });
   }
 
-  const reaction = await Reaction.create({ post: postId, type, user: userId ?? null });
+  const reaction = await Reaction.create({ post: postId, type, user: userId });
   await reaction.populate('user', 'name');
 
   // Devolvemos el conteo actualizado para que el frontend
@@ -70,13 +76,20 @@ export async function createReaction(req, res) {
   res.status(201).json({ reaction, counts: await countReactions(postId) });
 }
 
-// DELETE /api-backend/reactions/:id  (público)
+// DELETE /api-backend/reactions/:id  (requiere token, solo el autor)
 export async function deleteReaction(req, res) {
   const { id } = req.params;
   if (!validId(id)) return res.status(400).json({ error: 'ID inválido' });
 
   const reaction = await Reaction.findById(id);
   if (!reaction) return res.status(404).json({ error: 'Reacción no encontrada' });
+
+  if (!reaction.user) {
+    return res.status(403).json({ error: 'Las reacciones anónimas no se pueden eliminar' });
+  }
+  if (reaction.user.toString() !== req.user.sub) {
+    return res.status(403).json({ error: 'Solo el autor puede eliminar esta reacción' });
+  }
 
   await reaction.deleteOne();
   res.status(204).send();

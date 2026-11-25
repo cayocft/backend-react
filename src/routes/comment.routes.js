@@ -4,6 +4,7 @@ import {
   createCommentReaction,
   listCommentReactions,
 } from '../controllers/commentReaction.controller.js';
+import { optionalAuth, requireAuth } from '../middlewares/auth.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { createReactionSchema } from '../validations/reaction.validation.js';
 
@@ -12,10 +13,11 @@ import { createReactionSchema } from '../validations/reaction.validation.js';
 // siempre pertenecen a un comentario (mismo patrón que /posts/:postId).
 export const commentRouter = Router();
 
-commentRouter.delete('/:id', deleteComment);
-commentRouter.get('/:commentId/reactions', listCommentReactions);
+commentRouter.delete('/:id', requireAuth, deleteComment);
+commentRouter.get('/:commentId/reactions', optionalAuth, listCommentReactions);
 commentRouter.post(
   '/:commentId/reactions',
+  requireAuth,
   validate(createReactionSchema),
   createCommentReaction,
 );

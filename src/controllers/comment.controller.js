@@ -2,61 +2,98 @@ import mongoose from 'mongoose';
 import { Comment } from '../models/comment.model.js';
 import { CommentReaction } from '../models/commentReaction.model.js';
 import { Post } from '../models/post.model.js';
-import { User } from '../models/user.model.js';
+import { canAccessPost } from '../utils/wallAccess.js';
 import { attachReactionCounts } from './commentReaction.controller.js';
+import { olderThanCursor, parseLimit } from '../utils/pagination.js';
 
 const validId = (value) => mongoose.isValidObjectId(value);
 
-// GET /api-backend/posts/:postId/comments  (público)
-// author: null → el comentario es anónimo (sin iniciar sesión)
+// GET /api-backend/posts/:postId/comments  (público, salvo posts de muro)
+// Paginación cursor-based para "cargar más comentarios":
+//   ?limit=5              → los 5 comentarios más recientes
+//   ?limit=5&cursor=<id>  → los 5 anteriores a ese comentario
+// Responde { comments, nextCursor }: nextCursor es null cuando no hay más.
+// La ruta usa optionalAuth: si el post pertenece a un muro se exige
+// sesión + membresía; los posts públicos se leen sin token.
 export async function listComments(req, res) {
   const { postId } = req.params;
   if (!validId(postId)) return res.status(400).json({ error: 'ID de post inválido' });
 
-  if (!(await Post.exists({ _id: postId }))) {
-    return res.status(404).json({ error: 'Post no encontrado' });
+  const post = await Post.findById(postId).select('wall');
+  if (!post) return res.status(404).json({ error: 'Post no encontrado' });
+
+  if (post.wall && !(await canAccessPost(post, req.user?.sub))) {
+    return res.status(req.user ? 403 : 401).json({
+      error: req.user
+        ? 'No eres miembro del muro de este post'
+        : 'Este post pertenece a un muro: inicia sesión',
+    });
   }
 
-  const comments = await Comment.find({ post: postId })
-    .sort({ createdAt: -1 })
+  const limit = parseLimit(req.query.limit, { defaultValue: 5 });
+  const filter = { post: postId };
+
+  if (req.query.cursor) {
+    const { cursor } = req.query;
+    if (!validId(cursor)) return res.status(400).json({ error: 'Cursor inválido' });
+    const cursorComment = await Comment.findById(cursor).select('createdAt');
+    if (!cursorComment) return res.status(404).json({ error: 'Cursor no encontrado' });
+    Object.assign(filter, olderThanCursor(cursorComment.createdAt, cursor));
+  }
+
+  const docs = await Comment.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(limit + 1)
     .populate('author', 'name');
-  res.json({ comments: await attachReactionCounts(comments) });
+
+  const hasMore = docs.length > limit;
+  const comments = docs.slice(0, limit);
+  const nextCursor = hasMore ? comments[comments.length - 1].id : null;
+
+  res.json({ comments: await attachReactionCounts(comments), nextCursor });
 }
 
-// POST /api-backend/posts/:postId/comments  (público)
-// Body: { "content": "Mi comentario", "userId": "<id>" }   ← userId es opcional.
-// Sin userId el comentario queda anónimo (author: null).
+// POST /api-backend/posts/:postId/comments  (requiere token)
+// Body: { "content": "Mi comentario" }
+// El autor se toma del token (ya no hay comentarios anónimos).
+// En posts de muro se exige ser miembro del muro.
 export async function createComment(req, res) {
   const { postId } = req.params;
   if (!validId(postId)) return res.status(400).json({ error: 'ID de post inválido' });
 
-  if (!(await Post.exists({ _id: postId }))) {
-    return res.status(404).json({ error: 'Post no encontrado' });
+  const post = await Post.findById(postId).select('wall');
+  if (!post) return res.status(404).json({ error: 'Post no encontrado' });
+
+  if (post.wall && !(await canAccessPost(post, req.user.sub))) {
+    return res.status(403).json({ error: 'No eres miembro del muro de este post' });
   }
 
-  const { content, userId } = req.body;
-
-  if (userId != null && !(await User.exists({ _id: userId }))) {
-    return res.status(400).json({ error: 'El userId no corresponde a un usuario existente' });
-  }
+  const { content } = req.body;
 
   const comment = await Comment.create({
     post: postId,
     content,
-    author: userId ?? null,
+    author: req.user.sub,
   });
   await comment.populate('author', 'name');
 
   res.status(201).json({ comment });
 }
 
-// DELETE /api-backend/comments/:id  (público)
+// DELETE /api-backend/comments/:id  (requiere token, solo el autor)
 export async function deleteComment(req, res) {
   const { id } = req.params;
   if (!validId(id)) return res.status(400).json({ error: 'ID inválido' });
 
   const comment = await Comment.findById(id);
   if (!comment) return res.status(404).json({ error: 'Comentario no encontrado' });
+
+  if (!comment.author) {
+    return res.status(403).json({ error: 'Los comentarios anónimos no se pueden eliminar' });
+  }
+  if (comment.author.toString() !== req.user.sub) {
+    return res.status(403).json({ error: 'Solo el autor puede eliminar este comentario' });
+  }
 
   await comment.deleteOne();
 

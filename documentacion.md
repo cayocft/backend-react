@@ -50,26 +50,31 @@ API lista en https://backend-react-fcsl.onrender.com/api-backend
 | POST | `/auth/register` | No | Registrar un usuario nuevo |
 | POST | `/auth/login` | No | Iniciar sesión y obtener token |
 | GET | `/auth/me` | Sí | Datos del usuario autenticado |
-| GET | `/posts` | No | Listar todos los posts |
-| GET | `/posts/:id` | No | Post completo: autor, conteos, comentarios y reacciones |
-| POST | `/posts` | Sí | Crear un post |
+| GET | `/posts` | No | Feed global: solo posts públicos (`wall: null`), paginados |
+| GET | `/posts/:id` | No* | Post completo: autor, conteos, preview de comentarios y reacciones |
+| POST | `/posts` | Sí | Crear un post (`wallId` opcional → publicar en un muro) |
 | PUT | `/posts/:id` | Sí | Editar un post (solo el autor) |
 | DELETE | `/posts/:id` | Sí | Eliminar un post (solo el autor) |
-| GET | `/posts/:postId/reactions` | No | Ver reacciones de un post |
-| POST | `/posts/:postId/reactions` | No | Reaccionar a un post |
-| DELETE | `/reactions/:id` | No | Quitar una reacción |
-| GET | `/posts/:postId/comments` | No | Ver comentarios de un post |
-| POST | `/posts/:postId/comments` | No | Comentar un post |
-| DELETE | `/comments/:id` | No | Eliminar un comentario |
-| GET | `/comments/:commentId/reactions` | No | Ver reacciones de un comentario |
-| POST | `/comments/:commentId/reactions` | No | Reaccionar a un comentario |
-| DELETE | `/comment-reactions/:id` | No | Quitar una reacción de un comentario |
+| GET | `/posts/:postId/reactions` | No* | Ver reacciones de un post |
+| POST | `/posts/:postId/reactions` | Sí | Reaccionar a un post |
+| DELETE | `/reactions/:id` | Sí | Quitar una reacción (solo el autor) |
+| GET | `/posts/:postId/comments` | No* | Comentarios paginados (`limit`/`cursor` → `nextCursor`) |
+| POST | `/posts/:postId/comments` | Sí | Comentar un post |
+| DELETE | `/comments/:id` | Sí | Eliminar un comentario (solo el autor) |
+| GET | `/comments/:commentId/reactions` | No* | Ver reacciones de un comentario |
+| POST | `/comments/:commentId/reactions` | Sí | Reaccionar a un comentario |
+| DELETE | `/comment-reactions/:id` | Sí | Quitar una reacción de un comentario (solo el autor) |
 | GET | `/users` | No | Listar usuarios |
 | GET | `/users/:id` | No | Usuario con sus posts |
 
-> **Reacciones y comentarios no piden token** (por ahora). Si quien
-> reacciona/comenta inició sesión, tu frontend envía `"userId": <id del usuario>`
-> en el body. Si no envías `userId`, el registro queda como **anónimo**.
+> **Comentarios y reacciones ya NO son anónimos**: para crear, comentar
+> o reaccionar hay que iniciar sesión — el autor se toma del token JWT,
+> no del body. Los `DELETE` solo los puede hacer el dueño del recurso.
+>
+> \* **Posts de muro:** los endpoints marcados con `No*` son públicos
+> para posts normales, pero si el post/comentario pertenece a un
+> **muro de clase** exigen sesión + membresía (ver
+> [documentacion-mi-mural.md](./documentacion-mi-mural.md)).
 
 ---
 
@@ -195,7 +200,37 @@ Devuelve los datos del usuario dueño del token. **Requiere token.**
 
 ### GET `/posts`
 
-Lista todos los posts con los datos públicos de su autor. **No requiere token.**
+Lista posts con los datos públicos de su autor, **paginado estilo
+infinite scroll** (más recientes primero). **No requiere token.**
+
+> Este es el **feed global**: solo devuelve publicaciones públicas
+> (`wall: null`). Los posts de muros de clase NO aparecen aquí —
+> se consumen desde `/walls/feed` y `/walls/:id/posts`
+> (ver [documentacion-mi-mural.md](./documentacion-mi-mural.md)).
+
+**Query params (opcionales):**
+
+| Param | Default | Máx | Descripción |
+| --- | --- | --- | --- |
+| `limit` | `10` | `50` | Cantidad de posts por página |
+| `cursor` | — | — | `id` del último post de la página anterior |
+
+**Ejemplos:**
+
+```
+GET /posts?limit=10            → primera página
+GET /posts?limit=10&cursor=507f191e810c19729de860ea  → página siguiente
+```
+
+> **¿Qué es el `cursor`?** En vez de usar números de página (`?page=2`),
+> la API usa el `id` del último elemento que ya recibiste. El servidor
+> busca todo lo que es "más antiguo" que ese post y te devuelve la
+> siguiente tanda. Así, si mientras navegas alguien publica un post nuevo,
+> no se repiten ni se saltan elementos (con `?page=` sí podría pasar).
+> Es el mismo sistema que usan redes sociales como Facebook o Instagram
+> para el scroll infinito. El flujo es siempre el mismo:
+> pedir → recibir `nextCursor` → volver a pedir con ese cursor →
+> repetir hasta que `nextCursor` sea `null`.
 
 **Respuesta `200 OK`:**
 
@@ -211,17 +246,39 @@ Lista todos los posts con los datos públicos de su autor. **No requiere token.*
       "reactions": { "like": 2, "love": 1 },
       "commentsCount": 3
     }
-  ]
+  ],
+  "nextCursor": "507f191e810c19729de860ea"
 }
 ```
 
-> Cada post trae `reactions` (conteo por tipo) y `commentsCount` (total de
-> comentarios), así puedes mostrar los contadores sin hacer más peticiones.
+> `nextCursor` → `id` del último post de la página. Para cargar más,
+> repite la petición con `?limit=10&cursor=<nextCursor>`. Cuando es `null`
+> no hay más posts (ocultar el botón / dejar de hacer scroll-fetch).
+>
+> Cada post trae `reactions` (conteo por tipo), `commentsCount` (total de
+> comentarios) y `nextCursor` a nivel raíz para la paginación.
+
+**Errores posibles:** `400` si `cursor` no es un ObjectId válido,
+`404` si el cursor no corresponde a un post existente.
 
 ### GET `/posts/:id`
 
-Obtiene un post por su ID **con todo incluido**: autor, conteos, el detalle
-de comentarios y el detalle de reacciones. **No requiere token.**
+Obtiene un post por su ID **con todo incluido**: autor, conteos, una
+vista previa de comentarios y el detalle de reacciones. **No requiere
+token**, salvo que el post pertenezca a un muro de clase: en ese caso
+se exige sesión + membresía (`401` sin token, `403` sin ser miembro).
+
+**Query params (opcionales):**
+
+| Param | Default | Máx | Descripción |
+| --- | --- | --- | --- |
+| `commentsLimit` | `10` | `50` | Cuántos comentarios incluye la vista previa |
+
+> Los comentarios embebidos son solo una **vista previa** (los más
+> recientes). Para cargar más usa
+> `GET /posts/:postId/comments?limit=5&cursor=<id del último comentario>`
+> (ver [Comentarios](#comentarios)). El `id` del último elemento de
+> `post.comments` sirve como `cursor` inicial.
 
 Ejemplo: `GET https://backend-react-fcsl.onrender.com/api-backend/posts/507f191e810c19729de860ea`
 
@@ -261,15 +318,17 @@ Ejemplo: `GET https://backend-react-fcsl.onrender.com/api-backend/posts/507f191e
 ```
 
 > Ideal para la vista de "detalle de publicación": con **una sola petición**
-> tienes el post, sus contadores, todos los comentarios y todas las
-> reacciones. Los endpoints `/posts/:postId/comments` y
+> tienes el post, sus contadores, una vista previa de comentarios y todas
+> las reacciones. Los endpoints `/posts/:postId/comments` y
 > `/posts/:postId/reactions` siguen existiendo si solo necesitas una parte.
 
-**Errores posibles:** 400 si el ID no es válido, 404 si no existe.
+**Errores posibles:** 400 si el ID no es válido o `commentsLimit` es
+inválido, 404 si no existe.
 
 ### POST `/posts`
 
-Crea un post. El autor se toma del token (no se envía en el body). **Requiere token.**
+Crea un post. El autor se toma del token (no se envía en el body).
+**Requiere token.**
 
 **Headers:** `Authorization: Bearer <token>`
 
@@ -278,9 +337,14 @@ Crea un post. El autor se toma del token (no se envía en el body). **Requiere t
 ```json
 {
   "title": "Mi primer post",
-  "content": "Contenido del post..."
+  "content": "Contenido del post...",
+  "wallId": "6b064e7f6c78fed3e3683ddc"
 }
 ```
+
+- `wallId` → **opcional**. Sin él el post es público (feed global).
+  Con él se publica dentro del muro: solo miembros pueden hacerlo
+  (`403` si no lo eres, `404` si el muro no existe, `403` si está oculto).
 
 **Respuesta `201 Created`:**
 
@@ -335,8 +399,9 @@ Elimina un post. **Requiere token y solo el autor puede eliminarlo.**
 ## Reacciones
 
 Los usuarios pueden reaccionar a cualquier post (incluidos los propios).
-**No requieren token**: si quien reacciona inició sesión, tu frontend envía
-`"userId": <id>` en el body; si no, la reacción queda **anónima**.
+**Reaccionar requiere token**: el usuario se toma del JWT, ya no hay
+reacciones anónimas nuevas. (Las reacciones antiguas con `user: null`
+pueden seguir apareciendo en datos de ejemplo.)
 
 ### Tipos de reacción disponibles
 
@@ -353,12 +418,12 @@ Cualquier otro valor es rechazado con un `400`.
 
 ### Reglas
 
-- Un usuario registrado **no puede repetir el mismo tipo** en el mismo post
+- Un usuario **no puede repetir el mismo tipo** en el mismo post
   (el servidor responde `409`), pero sí puede usar tipos distintos
   (`like` + `sad`, por ejemplo).
 - El autor de un post **sí puede** reaccionar a su propia publicación.
-- Las reacciones anónimas no tienen límite: sin sesión no hay forma de
-  identificar a quien las envía.
+- En posts de muro de clase, solo los **miembros del muro** pueden
+  reaccionar (`403` si no lo eres).
 - Para "quitar" una reacción guarda el `id` que devuelve el POST y luego
   llama a `DELETE /reactions/:id`.
 
@@ -388,30 +453,34 @@ Devuelve el conteo por tipo y el detalle de cada reacción. **No requiere token.
 }
 ```
 
-> `user: null` → reacción **anónima**. En tu interfaz puedes mostrar
+> `user: null` → reacción **anónima antigua** (datos de ejemplo). Las
+> reacciones nuevas siempre traen `user`. En tu interfaz puedes mostrar
 > "Anónimo" en ese caso.
+>
+> Para posts de muro este GET exige sesión + membresía.
 >
 > Para pintar solo los contadores usa `counts`. El detalle sirve si quieres
 > mostrar quién reaccionó.
 
-**Errores posibles:** 400 si el ID no es válido, 404 si el post no existe.
+**Errores posibles:** 400 si el ID no es válido, 401/403 si el post es
+de muro y no tienes acceso, 404 si el post no existe.
 
 ### POST `/posts/:postId/reactions`
 
-Crea una reacción. **No requiere token.**
+Crea una reacción. **Requiere token.**
+
+**Headers:** `Authorization: Bearer <token>`
 
 **Body:**
 
 ```json
 {
-  "type": "like",
-  "userId": "507f1f77bcf86cd799439011"
+  "type": "like"
 }
 ```
 
 - `type` → obligatorio, uno de la tabla de arriba.
-- `userId` → **opcional**. Envíalo solo si el usuario inició sesión.
-  Si no va, la reacción es anónima.
+- El usuario que reacciona se toma del token (no se envía en el body).
 
 **Respuesta `201 Created`:**
 
@@ -437,31 +506,49 @@ Crea una reacción. **No requiere token.**
 | Código | Caso | Respuesta |
 | --- | --- | --- |
 | 400 | `type` inválido | `{"error": "type: El tipo debe ser uno de: like, love, haha, wow, sad, angry", "details": [...]}` |
-| 400 | `userId` no existe | `{"error": "El userId no corresponde a un usuario existente"}` |
+| 401 | Sin token | `{"error": "Token no proporcionado"}` |
+| 403 | Post de muro y no eres miembro | `{"error": "No eres miembro del muro de este post"}` |
 | 404 | El post no existe | `{"error": "Post no encontrado"}` |
 | 409 | Mismo usuario + mismo tipo | `{"error": "Ya reaccionaste a este post con este tipo"}` |
 
 ### DELETE `/reactions/:id`
 
-Quita una reacción por su `id`. **No requiere token.**
+Quita una reacción por su `id`. **Requiere token y solo el autor
+puede eliminarla** (`403` si es de otro usuario o es una reacción
+anónima antigua).
 
 **Respuesta:** `204 No Content` (sin body).
 
-**Errores posibles:** 400 si el ID no es válido, 404 si no existe.
-
-> Por ahora cualquiera puede eliminar cualquier reacción. Cuando se agregue
-> el uso de token, este endpoint se restringirá al dueño de la reacción.
+**Errores posibles:** 400 si el ID no es válido, 401 sin token,
+403 si no eres el autor, 404 si no existe.
 
 ---
 
 ## Comentarios
 
-Respuestas de texto a un post. **Tampoco requieren token**: con `userId`
-en el body el comentario muestra su autor; sin `userId` queda **anónimo**.
+Respuestas de texto a un post. **Comentar requiere token**: el autor se
+toma del JWT, ya no hay comentarios anónimos nuevos. (Los comentarios
+antiguos con `author: null` pueden seguir apareciendo en datos de ejemplo.)
 
 ### GET `/posts/:postId/comments`
 
-Lista los comentarios del post. **No requiere token.**
+Lista los comentarios del post, **paginado estilo "cargar más"**
+(más recientes primero). **No requiere token** para posts públicos;
+para posts de muro exige sesión + membresía.
+
+**Query params (opcionales):**
+
+| Param | Default | Máx | Descripción |
+| --- | --- | --- | --- |
+| `limit` | `5` | `50` | Cantidad de comentarios por página |
+| `cursor` | — | — | `id` del último comentario de la página anterior |
+
+**Ejemplos:**
+
+```
+GET /posts/:postId/comments?limit=5            → primera página
+GET /posts/:postId/comments?limit=5&cursor=507f191e810c19729de860ec  → siguientes
+```
 
 **Respuesta `200 OK`:**
 
@@ -484,33 +571,43 @@ Lista los comentarios del post. **No requiere token.**
       "author": null,
       "reactions": {}
     }
-  ]
+  ],
+  "nextCursor": "507f191e810c19729de860ed"
 }
 ```
 
-> `author: null` → comentario **anónimo**. En tu interfaz muestra
-> "Anónimo" cuando `author` sea `null`.
+> `nextCursor` → `id` del último comentario. Para cargar más repite con
+> `?limit=5&cursor=<nextCursor>`. Es `null` cuando no hay más — ahí se
+> oculta el botón "Cargar más". También puedes comparar contra
+> `commentsCount` del post para saber el total.
+>
+> `author: null` → comentario **anónimo antiguo** (datos de ejemplo).
+> Los comentarios nuevos siempre traen `author`. Muestra "Anónimo"
+> solo por compatibilidad.
 >
 > Cada comentario trae `reactions` con el **conteo por tipo** de las
 > reacciones que ha recibido (ver [Reacciones a comentarios](#reacciones-a-comentarios)).
 
-**Errores posibles:** 400 si el ID no es válido, 404 si el post no existe.
+**Errores posibles:** 400 si el ID o `cursor` no son válidos,
+401/403 si el post es de muro y no tienes acceso,
+404 si el post no existe o el cursor no corresponde a un comentario.
 
 ### POST `/posts/:postId/comments`
 
-Crea un comentario. **No requiere token.**
+Crea un comentario. **Requiere token.**
+
+**Headers:** `Authorization: Bearer <token>`
 
 **Body:**
 
 ```json
 {
-  "content": "Mi comentario",
-  "userId": "507f1f77bcf86cd799439011"
+  "content": "Mi comentario"
 }
 ```
 
 - `content` → obligatorio, entre 1 y 500 caracteres.
-- `userId` → **opcional**. Si no va, el comentario es anónimo.
+- El autor se toma del token (no se envía `userId` en el body).
 
 **Respuesta `201 Created`:**
 
@@ -531,20 +628,21 @@ Crea un comentario. **No requiere token.**
 | Código | Caso | Respuesta |
 | --- | --- | --- |
 | 400 | `content` vacío o muy largo | `{"error": "content: ...", "details": [...]}` |
-| 400 | `userId` no existe | `{"error": "El userId no corresponde a un usuario existente"}` |
+| 401 | Sin token | `{"error": "Token no proporcionado"}` |
+| 403 | Post de muro y no eres miembro | `{"error": "No eres miembro del muro de este post"}` |
 | 404 | El post no existe | `{"error": "Post no encontrado"}` |
 
 ### DELETE `/comments/:id`
 
-Elimina un comentario por su `id`. **No requiere token.**
+Elimina un comentario por su `id`. **Requiere token y solo el autor
+puede eliminarlo** (`403` si es de otro usuario o es un comentario
+anónimo antiguo).
 
 **Respuesta:** `204 No Content` (sin body).
 
-**Errores posibles:** 400 si el ID no es válido, 404 si no existe.
+**Errores posibles:** 400 si el ID no es válido, 401 sin token,
+403 si no eres el autor, 404 si no existe.
 
-> Al igual que las reacciones, por ahora cualquiera puede eliminar
-> comentarios. Se restringirá al agregar autenticación con token.
->
 > Al borrar un comentario también se eliminan **sus reacciones**.
 
 ---
@@ -552,9 +650,10 @@ Elimina un comentario por su `id`. **No requiere token.**
 ## Reacciones a comentarios
 
 Los comentarios también aceptan reacciones, con **las mismas reglas** que
-las reacciones a posts: son públicas, aceptan los mismos
-[tipos](#tipos-de-reacción-disponibles), `"userId"` es opcional (sin él la
-reacción queda **anónima**) y un usuario registrado no puede repetir el
+las reacciones a posts: los GET son públicos (salvo contenido de muro),
+los POST requieren token (el usuario sale del JWT, sin anónimos), los
+DELETE solo los hace el autor, aceptan los mismos
+[tipos](#tipos-de-reacción-disponibles) y un usuario no puede repetir el
 mismo tipo en el mismo comentario (`409`).
 
 ### GET `/comments/:commentId/reactions`
@@ -567,14 +666,15 @@ Devuelve el conteo por tipo y el detalle. **No requiere token.**
 
 ### POST `/comments/:commentId/reactions`
 
-Crea una reacción a un comentario. **No requiere token.**
+Crea una reacción a un comentario. **Requiere token.**
+
+**Headers:** `Authorization: Bearer <token>`
 
 **Body:**
 
 ```json
 {
-  "type": "like",
-  "userId": "507f1f77bcf86cd799439011"
+  "type": "like"
 }
 ```
 
@@ -597,18 +697,21 @@ Crea una reacción a un comentario. **No requiere token.**
 
 | Código | Caso | Respuesta |
 | --- | --- | --- |
-| 400 | `type` o `userId` inválido | `{"error": "campo: mensaje", "details": [...]}` |
-| 400 | `userId` no existe | `{"error": "El userId no corresponde a un usuario existente"}` |
+| 400 | `type` inválido | `{"error": "type: ...", "details": [...]}` |
+| 401 | Sin token | `{"error": "Token no proporcionado"}` |
+| 403 | Comentario de post de muro y no eres miembro | `{"error": "No eres miembro del muro de este comentario"}` |
 | 404 | El comentario no existe | `{"error": "Comentario no encontrado"}` |
 | 409 | Mismo usuario + mismo tipo | `{"error": "Ya reaccionaste a este comentario con este tipo"}` |
 
 ### DELETE `/comment-reactions/:id`
 
-Quita una reacción a comentario por su `id`. **No requiere token.**
+Quita una reacción a comentario por su `id`. **Requiere token y solo
+el autor puede eliminarla.**
 
 **Respuesta:** `204 No Content` (sin body).
 
-**Errores posibles:** 400 si el ID no es válido, 404 si no existe.
+**Errores posibles:** 400 si el ID no es válido, 401 sin token,
+403 si no eres el autor, 404 si no existe.
 
 ---
 
@@ -728,43 +831,60 @@ const postRes = await fetch(`${API}/posts`, {
 const { post } = await postRes.json();
 ```
 
-### Listar posts (endpoint público)
+### Listar posts con paginación (endpoint público)
 
 ```js
-const res = await fetch(`${API}/posts`);
-const { posts } = await res.json();
-console.log(posts);
+// Primera página
+let cursor = null;
+let hayMas = true;
+
+while (hayMas) {
+  const url = `${API}/posts?limit=10${cursor ? `&cursor=${cursor}` : ''}`;
+  const res = await fetch(url);
+  const { posts, nextCursor } = await res.json();
+
+  // muestra o acumula `posts` en tu estado...
+  cursor = nextCursor;
+  hayMas = cursor !== null; // null = no quedan más posts
+}
 ```
 
-### Reaccionar a un post (con y sin sesión)
+### Reaccionar a un post (requiere sesión)
 
 ```js
-// Usuario logueado: guarda su id al hacer login (login.user.id)
-const userId = JSON.parse(localStorage.getItem('user'))?.id;
-
+// El token basta: el backend toma el usuario del JWT.
 const res = await fetch(`${API}/posts/507f191e810c19729de860ea/reactions`, {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ type: 'like', userId }), // userId: undefined → anónimo
+  headers: {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${localStorage.getItem('token')}`,
+  },
+  body: JSON.stringify({ type: 'like' }),
 });
 const { reaction, counts } = await res.json();
 
-// Para quitar la reacción más tarde:
-await fetch(`${API}/reactions/${reaction.id}`, { method: 'DELETE' });
+// Para quitar la reacción más tarde (solo el autor puede):
+await fetch(`${API}/reactions/${reaction.id}`, {
+  method: 'DELETE',
+  headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+});
 ```
 
-### Comentar un post
+### Comentar un post (requiere sesión)
 
 ```js
 const res = await fetch(`${API}/posts/507f191e810c19729de860ea/comments`, {
   method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ content: 'Mi comentario', userId }),
+  headers: {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${localStorage.getItem('token')}`,
+  },
+  body: JSON.stringify({ content: 'Mi comentario' }),
 });
 const { comment } = await res.json();
 
-// Mostrar autor o "Anónimo":
-console.log(comment.author?.name ?? 'Anónimo');
+// El autor siempre viene en la respuesta:
+console.log(comment.author?.name); // "Docente", "Estudiante", etc.
 ```
 
 ### Ejemplo con `curl`

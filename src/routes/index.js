@@ -5,6 +5,7 @@ import { commentRouter } from './comment.routes.js';
 import { postRouter } from './post.routes.js';
 import { reactionRouter } from './reaction.routes.js';
 import { userRouter } from './user.routes.js';
+import { wallRouter } from './wall.routes.js';
 
 // Router raíz: agrupa todos los recursos de la API.
 // Para agregar un recurso nuevo: crea su archivo de rutas
@@ -17,3 +18,4 @@ router.use('/posts', postRouter);
 router.use('/reactions', reactionRouter);
 router.use('/comments', commentRouter);
 router.use('/comment-reactions', commentReactionRouter);
+router.use('/walls', wallRouter);

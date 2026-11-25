@@ -8,6 +8,10 @@ const postSchema = new Schema(
     title: { type: String, required: true },
     content: { type: String, required: true },
     author: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    // Muro al que pertenece el post. null → publicación pública
+    // (aparece en el feed global /posts). Con valor → solo visible
+    // para los miembros de ese muro ("Mi mural").
+    wall: { type: Schema.Types.ObjectId, ref: 'Wall', default: null },
   },
   {
     timestamps: { createdAt: true, updatedAt: false },

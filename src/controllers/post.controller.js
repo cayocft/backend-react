@@ -3,14 +3,18 @@ import { Comment } from '../models/comment.model.js';
 import { CommentReaction } from '../models/commentReaction.model.js';
 import { Post } from '../models/post.model.js';
 import { Reaction } from '../models/reaction.model.js';
+import { Wall } from '../models/wall.model.js';
 import { attachReactionCounts } from './commentReaction.controller.js';
+import { isWallMember, canAccessPost } from '../utils/wallAccess.js';
+import { olderThanCursor, parseLimit } from '../utils/pagination.js';
 
 const validId = (value) => mongoose.isValidObjectId(value);
 
 // Agrega a cada post el conteo de reacciones por tipo
 // (reactions: { like: 3 }) y el total de comentarios (commentsCount).
 // Equivale al GROUP BY de SQL usando aggregation pipelines de Mongo.
-async function withCounts(postList) {
+// Exportada porque wall.controller la reutiliza para los posts de muros.
+export async function withCounts(postList) {
   const [reactionRows, commentRows] = await Promise.all([
     Reaction.aggregate([
       { $group: { _id: { post: '$post', type: '$type' }, total: { $sum: 1 } } },
@@ -38,16 +42,42 @@ async function withCounts(postList) {
 }
 
 // GET /api-backend/posts  (público, más recientes primero)
+// Feed GLOBAL: solo publicaciones públicas (wall: null). Los posts
+// de muros de clase no aparecen aquí; se ven en /walls/feed y
+// /walls/:id/posts (ver documentacion-mi-mural.md).
+// Paginación cursor-based para infinite scroll:
+//   ?limit=10            → primeros 10 posts
+//   ?limit=10&cursor=<id> → los 10 posts más antiguos que ese post
+// Responde { posts, nextCursor }: nextCursor es null cuando no hay más.
 export async function listPosts(req, res) {
-  const posts = await Post.find()
-    .sort({ createdAt: -1 })
+  const limit = parseLimit(req.query.limit);
+  const filter = { wall: null };
+
+  if (req.query.cursor) {
+    const { cursor } = req.query;
+    if (!validId(cursor)) return res.status(400).json({ error: 'Cursor inválido' });
+    const cursorPost = await Post.findById(cursor).select('createdAt');
+    if (!cursorPost) return res.status(404).json({ error: 'Cursor no encontrado' });
+    Object.assign(filter, olderThanCursor(cursorPost.createdAt, cursor));
+  }
+
+  const docs = await Post.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(limit + 1)
     .populate('author', 'name');
-  res.json({ posts: await withCounts(posts) });
+
+  const hasMore = docs.length > limit;
+  const posts = docs.slice(0, limit);
+  const nextCursor = hasMore ? posts[posts.length - 1].id : null;
+
+  res.json({ posts: await withCounts(posts), nextCursor });
 }
 
-// GET /api-backend/posts/:id  (público)
+// GET /api-backend/posts/:id  (público, salvo posts de muro)
 // Devuelve el post completo: conteos (reactions, commentsCount) +
-// el detalle de comentarios y reacciones, todo en una sola respuesta.
+// el detalle de comentarios y reacciones.
+// Si el post pertenece a un muro, se exige sesión + membresía
+// (la ruta usa optionalAuth: sin token → 401, sin ser miembro → 403).
 export async function getPost(req, res) {
   const { id } = req.params;
   if (!validId(id)) return res.status(400).json({ error: 'ID inválido' });
@@ -55,8 +85,26 @@ export async function getPost(req, res) {
   const post = await Post.findById(id).populate('author', 'name');
   if (!post) return res.status(404).json({ error: 'Post no encontrado' });
 
+  if (post.wall && !(await canAccessPost(post, req.user?.sub))) {
+    return res.status(req.user ? 403 : 401).json({
+      error: req.user
+        ? 'No eres miembro del muro de este post'
+        : 'Este post pertenece a un muro: inicia sesión',
+    });
+  }
+
+  // Los comentarios van paginados (preview): el frontend usa
+  // GET /posts/:postId/comments?cursor=<id del último> para "cargar más".
+  const commentsLimit = parseLimit(req.query.commentsLimit, {
+    defaultValue: 10,
+    max: 50,
+  });
+
   const [commentDocs, reactionsDetail] = await Promise.all([
-    Comment.find({ post: id }).sort({ createdAt: -1 }).populate('author', 'name'),
+    Comment.find({ post: id })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(commentsLimit)
+      .populate('author', 'name'),
     Reaction.find({ post: id }).sort({ createdAt: -1 }).populate('user', 'name'),
   ]);
 
@@ -69,10 +117,26 @@ export async function getPost(req, res) {
 }
 
 // POST /api-backend/posts  (requiere token)
+// Body: { title, content, wallId? } — sin wallId el post es público
+// (aparece en el feed global). Con wallId se publica dentro del
+// muro: solo miembros pueden hacerlo.
 export async function createPost(req, res) {
-  const { title, content } = req.body;
+  const { title, content, wallId } = req.body;
+  let wall = null;
 
-  const post = await Post.create({ title, content, author: req.user.sub });
+  if (wallId != null) {
+    if (!validId(wallId)) return res.status(400).json({ error: 'ID de muro inválido' });
+    wall = await Wall.findById(wallId);
+    if (!wall) return res.status(404).json({ error: 'Muro no encontrado' });
+    if (wall.hidden) {
+      return res.status(403).json({ error: 'Este muro está oculto y no admite publicaciones' });
+    }
+    if (!(await isWallMember(wallId, req.user.sub))) {
+      return res.status(403).json({ error: 'No eres miembro de este muro' });
+    }
+  }
+
+  const post = await Post.create({ title, content, author: req.user.sub, wall: wall?.id ?? null });
   await post.populate('author', 'name');
 
   res.status(201).json({ post });

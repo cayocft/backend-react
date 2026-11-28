@@ -2,6 +2,51 @@
 
 Esta es la guía para consumir el backend desde tu frontend.
 
+> La documentación está separada por tema:
+>
+> - **Este documento:** autenticación, posts, reacciones, comentarios
+>   y usuarios (la API base).
+> - [documentacion-mi-mural.md](./documentacion-mi-mural.md): muros de
+>   clase privados con código de invitación.
+> - [documentacion-tiempo-real.md](./documentacion-tiempo-real.md):
+>   canal WebSocket que avisa cambios en vivo.
+
+## Índice
+
+- [Información general](#información-general)
+- [Cómo levantar el servidor](#cómo-levantar-el-servidor)
+- [Resumen de endpoints](#resumen-de-endpoints)
+- [Autenticación](#autenticación)
+  - [POST `/auth/register`](#post-authregister)
+  - [POST `/auth/login`](#post-authlogin)
+  - [GET `/auth/me`](#get-authme)
+- [Posts](#posts)
+  - [GET `/posts`](#get-posts)
+  - [GET `/posts/:id`](#get-postsid)
+  - [POST `/posts`](#post-posts)
+  - [PUT `/posts/:id`](#put-postsid)
+  - [DELETE `/posts/:id`](#delete-postsid)
+- [Reacciones](#reacciones)
+  - [GET `/posts/:postId/reactions`](#get-postspostidreactions)
+  - [POST `/posts/:postId/reactions`](#post-postspostidreactions)
+  - [DELETE `/reactions/:id`](#delete-reactionsid)
+- [Comentarios](#comentarios)
+  - [GET `/posts/:postId/comments`](#get-postspostidcomments)
+  - [POST `/posts/:postId/comments`](#post-postspostidcomments)
+  - [DELETE `/comments/:id`](#delete-commentsid)
+- [Reacciones a comentarios](#reacciones-a-comentarios)
+  - [GET `/comments/:commentId/reactions`](#get-commentscommentidreactions)
+  - [POST `/comments/:commentId/reactions`](#post-commentscommentidreactions)
+  - [DELETE `/comment-reactions/:id`](#delete-comment-reactionsid)
+- [Usuarios](#usuarios)
+  - [GET `/users`](#get-users)
+  - [GET `/users/:id`](#get-usersid)
+- [Tiempo real (WebSocket)](#tiempo-real-websocket)
+- [Formato de errores](#formato-de-errores)
+- [Ejemplos completos con `fetch`](#ejemplos-completos-con-fetch)
+
+---
+
 ## Información general
 
 | Dato | Valor |
@@ -66,6 +111,7 @@ API lista en https://backend-react-fcsl.onrender.com/api-backend
 | DELETE | `/comment-reactions/:id` | Sí | Quitar una reacción de un comentario (solo el autor) |
 | GET | `/users` | No | Listar usuarios |
 | GET | `/users/:id` | No | Usuario con sus posts |
+| WS | `/stream` | Sí (en query) | Canal de tiempo real: avisa cambios de posts, comentarios y reacciones → [documentacion-tiempo-real.md](./documentacion-tiempo-real.md) |
 
 > **Comentarios y reacciones ya NO son anónimos**: para crear, comentar
 > o reaccionar hay que iniciar sesión — el autor se toma del token JWT,
@@ -761,6 +807,30 @@ Obtiene un usuario con sus posts. **No requiere token.**
 ```
 
 ---
+
+## Tiempo real (WebSocket)
+
+El backend expone un canal WebSocket en
+`wss://backend-react-fcsl.onrender.com/api-backend/stream?token=<JWT>`
+que avisa **al momento** cuando se crean, editan o eliminan posts,
+comentarios y reacciones — tanto en el feed público como en los muros
+de clase.
+
+La especificación completa (protocolo de mensajes, scoping por muro,
+hook de React, reconexión y cómo probarlo) está en
+**[documentacion-tiempo-real.md](./documentacion-tiempo-real.md)**.
+
+Resumen mínimo:
+
+1. Conecta con el JWT del login en el query param `token`.
+2. Responde `{"type":"pong"}` a cada `{ "type": "ping" }`.
+3. Filtra los eventos por `scope` (`'global'` = feed público,
+   `'wall'` = muros del usuario) y por `type` (`post:new`,
+   `reaction:changed`, etc.).
+4. Si el socket se cae, reconecta cada ~5 s y refetchea la vista.
+
+---
+
 
 ## Formato de errores
 

@@ -4,8 +4,10 @@ import {
   getWall,
   hideWall,
   joinWall,
+  leaveWall,
   listMyWalls,
   listWallPosts,
+  removeMember,
   unhideWall,
   wallFeed,
 } from '../controllers/wall.controller.js';
@@ -22,6 +24,8 @@ wallRouter.post('/', requireAuth, validate(createWallSchema), createWall);
 wallRouter.get('/mine', requireAuth, listMyWalls);
 wallRouter.get('/feed', requireAuth, wallFeed);
 wallRouter.post('/join', requireAuth, validate(joinWallSchema), joinWall);
+wallRouter.post('/:id/leave', requireAuth, leaveWall);
+wallRouter.delete('/:id/members/:userId', requireAuth, removeMember);
 wallRouter.get('/:id', requireAuth, getWall);
 wallRouter.get('/:id/posts', requireAuth, listWallPosts);
 wallRouter.post('/:id/hide', requireAuth, hideWall);

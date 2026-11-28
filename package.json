@@ -1,7 +1,7 @@
 {
   "name": "backend-cft",
   "version": "1.0.0",
-  "description": "Backend de ejemplo para clases: Express + Drizzle ORM + SQLite + JWT",
+  "description": "Backend de ejemplo para clases: Express + Mongoose + MongoDB + JWT",
   "main": "src/index.js",
   "scripts": {
     "dev": "node --watch src/index.js",
@@ -19,6 +19,7 @@
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
     "mongoose": "^9.12.0",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   }
 }

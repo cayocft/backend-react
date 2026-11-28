@@ -6,8 +6,32 @@ de publicación donde un docente (o cualquier usuario) crea un mural con un
 comentar y reaccionar sin que el resto del mundo lo vea.
 
 > Para la API general (login, posts públicos, usuarios) revisa
-> [documentacion.md](./documentacion.md). Este documento solo cubre los
-> muros y cómo se relacionan con los posts.
+> [documentacion.md](./documentacion.md), y para el canal de tiempo
+> real (WebSocket) revisa
+> [documentacion-tiempo-real.md](./documentacion-tiempo-real.md).
+> Este documento solo cubre los muros y cómo se relacionan con los posts.
+
+## Índice
+
+- [¿Qué es un muro de clase?](#qué-es-un-muro-de-clase)
+- [Reglas importantes](#reglas-importantes)
+- [Información general](#información-general)
+- [Resumen de endpoints](#resumen-de-endpoints)
+- [Crear un muro — `POST /walls`](#crear-un-muro--post-walls)
+- ["Mi Mural" — `GET /walls/mine`](#mi-mural--get-wallsmine)
+- [Unirse a un muro — `POST /walls/join`](#unirse-a-un-muro--post-wallsjoin)
+- [Abandonar un muro — `POST /walls/:id/leave`](#abandonar-un-muro--post-wallsidleave)
+- [Quitar un miembro — `DELETE /walls/:id/members/:userId`](#quitar-un-miembro--delete-wallsidmembersuserid)
+- [Detalle del muro — `GET /walls/:id`](#detalle-del-muro--get-wallsid)
+- [Posts de un muro — `GET /walls/:id/posts`](#posts-de-un-muro--get-wallsidposts)
+- ["Mi mural" — feed agregado — `GET /walls/feed`](#mi-mural--feed-agregado--get-wallsfeed)
+- [Publicar dentro de un muro — `POST /posts` + `wallId`](#publicar-dentro-de-un-muro--post-posts--wallid)
+- [Ocultar / mostrar un muro — `POST /walls/:id/hide` y `/unhide`](#ocultar--mostrar-un-muro--post-wallsidhide-y-unhide)
+- [Tiempo real en los muros](#tiempo-real-en-los-muros)
+- [Ejemplos con `fetch`](#ejemplos-con-fetch)
+- [Diferencias rápidas: feed global vs muro](#diferencias-rápidas-feed-global-vs-muro)
+
+---
 
 ## ¿Qué es un muro de clase?
 
@@ -32,6 +56,8 @@ personas que entran a la sala ven lo que se escribe ahí.
 | --- | --- |
 | **Crear un muro** | Cualquier usuario logueado. El creador queda como `owner` y primer miembro. |
 | **Unirse a un muro** | Con el `inviteCode`. El código no distingue mayúsculas/minúsculas. |
+| **Abandonar un muro** | Cualquier miembro, menos el dueño (él usa `hide`). |
+| **Quitar un miembro** | Solo el `owner`, para expulsar a alguien que no corresponde. |
 | **Publicar en un muro** | Solo miembros (incluido el dueño). Se hace con `POST /posts` + `wallId`. |
 | **Comentar/reaccionar en posts de muro** | Solo miembros. |
 | **Ver posts de muro** | Solo miembros (todos los endpoints de lectura lo exigen). |
@@ -54,6 +80,8 @@ personas que entran a la sala ven lo que se escribe ahí.
 | POST | `/walls` | Crear un muro (genera el código de invitación) |
 | GET | `/walls/mine` | "Mi Mural": muros que creé (`owned`) + a los que me uní (`joined`) |
 | POST | `/walls/join` | Unirse a un muro con su código |
+| POST | `/walls/:id/leave` | Abandonar un muro (miembros, no el dueño) |
+| DELETE | `/walls/:id/members/:userId` | Expulsar a un miembro (solo owner) |
 | GET | `/walls/:id` | Detalle del muro con owner y miembros |
 | GET | `/walls/:id/posts` | Posts de ese muro, paginados |
 | GET | `/walls/feed` | Feed agregado: posts de TODOS mis muros, paginado |
@@ -175,6 +203,56 @@ usuario ya agregado a `members`.
 | 401 | Sin token | `{"error": "Token no proporcionado"}` |
 | 404 | Código inexistente o muro oculto | `{"error": "Código inválido o muro no disponible"}` |
 | 409 | Ya eres miembro | `{"error": "Ya eres miembro de este muro"}` |
+
+> **Al unirte con el socket abierto** empiezas a recibir los eventos
+> del muro al instante, sin reconectar (ver
+> [Tiempo real en los muros](#tiempo-real-en-los-muros)).
+
+---
+
+## Abandonar un muro — `POST /walls/:id/leave`
+
+El usuario logueado sale del muro. **Requiere token.** Sin body.
+
+**Respuesta `200 OK`:** `{ "wall": {...} }` — el muro con el usuario ya
+fuera de `members`.
+
+**Errores posibles:**
+
+| Código | Caso | Respuesta |
+| --- | --- | --- |
+| 400 | El dueño intenta abandonar su propio muro | `{"error": "El dueño no puede abandonar su propio muro"}` |
+| 400 | ID inválido | `{"error": "ID inválido"}` |
+| 401 | Sin token | `{"error": "Token no proporcionado"}` |
+| 404 | No eres miembro (o el muro no existe) | `{"error": "No eres miembro de este muro"}` |
+
+> El dueño no puede "abandonar": el muro es suyo. Para cerrarlo usa
+> `POST /walls/:id/hide`. Tras salir, el muro desaparece del `joined`
+> de `/walls/mine`, sus posts salen de `/walls/feed` y el socket
+> deja de recibir sus eventos en vivo.
+
+---
+
+## Quitar un miembro — `DELETE /walls/:id/members/:userId`
+
+Expulsa a un miembro del muro. **Requiere token y ser el dueño.**
+
+**Respuesta `200 OK`:** `{ "wall": {...} }` — el muro sin ese miembro.
+
+**Errores posibles:**
+
+| Código | Caso | Respuesta |
+| --- | --- | --- |
+| 400 | El dueño intenta quitarse a sí mismo | `{"error": "El dueño no puede quitarse a sí mismo"}` |
+| 400 | ID inválido (`id` o `userId`) | `{"error": "ID inválido"}` |
+| 401 | Sin token | `{"error": "Token no proporcionado"}` |
+| 403 | No eres el dueño | `{"error": "Solo el dueño puede quitar miembros"}` |
+| 404 | Ese usuario no es miembro | `{"error": "Ese usuario no es miembro del muro"}` |
+
+> Caso de uso típico: alguien se unió con un código que se filtró y no
+> corresponde al curso. El expulsado deja de ver el muro (sale de su
+> `joined` y de su `/walls/feed`) y deja de recibir sus eventos en vivo
+> al instante.
 
 ---
 
@@ -336,6 +414,34 @@ Solo el **dueño** puede ocultar o volver a mostrar su muro.
 **Errores posibles:** 400 ID inválido, 401 sin token,
 403 si no eres el dueño ("Solo el dueño puede ocultar este muro"),
 404 si el muro no existe.
+
+> Al ocultar un muro **todos** dejan de recibir sus eventos en vivo
+> (incluido el dueño); al mostrarlo con `/unhide` los miembros vuelven
+> a recibirlos — sin reconectar el socket.
+
+---
+
+## Tiempo real en los muros
+
+Los muros se actualizan en vivo por el mismo canal WebSocket de siempre
+(`/stream?token=<JWT>`). Los eventos de posts, comentarios y reacciones
+de un muro llegan con `scope: 'wall'` y el `wallId` del muro, y **solo
+los reciben los miembros conectados** — el servidor filtra por ti.
+
+Cómo usarlos según la vista:
+
+| Vista | Filtra por |
+| --- | --- |
+| Detalle de un muro (`GET /walls/:id/posts`) | `msg.scope === 'wall' && msg.wallId === <id del muro>` |
+| "Mi mural" agregado (`GET /walls/feed`) | `msg.scope === 'wall'` (cualquiera de mis muros) |
+
+Y la membresía se aplica en vivo, sin reconectar: al hacer
+`POST /walls/join` empiezas a recibir eventos del muro al instante;
+al hacer `leave`, ser expulsado o quedar oculto, dejas de recibirlos.
+
+La especificación completa del canal (mensajes, `counts`, hook de
+React, reconexión) está en
+**[documentacion-tiempo-real.md](./documentacion-tiempo-real.md)**.
 
 ---
 

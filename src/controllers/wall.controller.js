@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import { Post } from '../models/post.model.js';
 import { Wall } from '../models/wall.model.js';
+import { refreshUserWalls, refreshWallSockets } from '../realtime.js';
 import { isWallMember } from '../utils/wallAccess.js';
 import { olderThanCursor, parseLimit } from '../utils/pagination.js';
 import { withCounts } from './post.controller.js';
@@ -43,6 +44,10 @@ export async function createWall(req, res) {
     members: [userId(req)],
   });
 
+  // Si el creador tiene un socket abierto, su lista de muros
+  // debe incluir el nuevo muro para recibir sus posts en vivo.
+  await refreshUserWalls(userId(req));
+
   res.status(201).json({ wall: await wall.populate(['owner', 'members'], 'name') });
 }
 
@@ -80,6 +85,66 @@ export async function joinWall(req, res) {
 
   wall.members.push(userId(req));
   await wall.save();
+
+  // Sus sockets abiertos empiezan a recibir los posts del muro
+  // sin necesidad de reconectar.
+  await refreshUserWalls(userId(req));
+
+  res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
+}
+
+// POST /api-backend/walls/:id/leave  (requiere token, miembro)
+// El usuario abandona el muro. El owner NO puede abandonar el suyo:
+// es su muro, para "cerrarlo" usa hide (o borra su contenido).
+export async function leaveWall(req, res) {
+  const { id } = req.params;
+  if (!validId(id)) return res.status(400).json({ error: 'ID inválido' });
+
+  const wall = await Wall.findById(id);
+  if (!wall) return res.status(404).json({ error: 'Muro no encontrado' });
+
+  if (wall.owner.toString() === userId(req)) {
+    return res.status(400).json({ error: 'El dueño no puede abandonar su propio muro' });
+  }
+
+  if (!wall.members.some((m) => m.toString() === userId(req))) {
+    return res.status(404).json({ error: 'No eres miembro de este muro' });
+  }
+
+  wall.members = wall.members.filter((m) => m.toString() !== userId(req));
+  await wall.save();
+
+  // Sus sockets abiertos dejan de recibir eventos del muro al instante.
+  await refreshUserWalls(userId(req));
+
+  res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
+}
+
+// DELETE /api-backend/walls/:id/members/:userId  (requiere token, solo owner)
+// Expulsa a un miembro del muro (ej: alumno que no corresponde al curso).
+export async function removeMember(req, res) {
+  const { id, userId: memberId } = req.params;
+  if (!validId(id) || !validId(memberId)) {
+    return res.status(400).json({ error: 'ID inválido' });
+  }
+
+  const wall = await Wall.findById(id);
+  if (!wall) return res.status(404).json({ error: 'Muro no encontrado' });
+  if (wall.owner.toString() !== userId(req)) {
+    return res.status(403).json({ error: 'Solo el dueño puede quitar miembros' });
+  }
+  if (memberId === userId(req)) {
+    return res.status(400).json({ error: 'El dueño no puede quitarse a sí mismo' });
+  }
+  if (!wall.members.some((m) => m.toString() === memberId)) {
+    return res.status(404).json({ error: 'Ese usuario no es miembro del muro' });
+  }
+
+  wall.members = wall.members.filter((m) => m.toString() !== memberId);
+  await wall.save();
+
+  // Los sockets del expulsado dejan de recibir eventos del muro al instante.
+  await refreshUserWalls(memberId);
 
   res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
 }
@@ -188,6 +253,9 @@ export async function hideWall(req, res) {
   wall.hidden = true;
   await wall.save();
 
+  // Los miembros conectados dejan de recibir posts de este muro.
+  await refreshWallSockets(wall);
+
   res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
 }
 
@@ -204,6 +272,9 @@ export async function unhideWall(req, res) {
 
   wall.hidden = false;
   await wall.save();
+
+  // Los miembros conectados vuelven a recibir posts de este muro.
+  await refreshWallSockets(wall);
 
   res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
 }

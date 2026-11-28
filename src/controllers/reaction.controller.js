@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Post } from '../models/post.model.js';
 import { Reaction } from '../models/reaction.model.js';
+import { schedulePostReactionCounts } from '../realtime.js';
 import { canAccessPost } from '../utils/wallAccess.js';
 
 const validId = (value) => mongoose.isValidObjectId(value);
@@ -71,6 +72,10 @@ export async function createReaction(req, res) {
   const reaction = await Reaction.create({ post: postId, type, user: userId });
   await reaction.populate('user', 'name');
 
+  // Aviso en vivo: los sockets reciben el conteo agregado (debounced)
+  // y actualizan sus contadores sin refetch.
+  schedulePostReactionCounts(postId, post.wall);
+
   // Devolvemos el conteo actualizado para que el frontend
   // no tenga que hacer otra petición.
   res.status(201).json({ reaction, counts: await countReactions(postId) });
@@ -91,6 +96,10 @@ export async function deleteReaction(req, res) {
     return res.status(403).json({ error: 'Solo el autor puede eliminar esta reacción' });
   }
 
+  // Se necesita el post solo para saber el scope (público vs muro).
+  const post = await Post.findById(reaction.post).select('wall');
+
   await reaction.deleteOne();
+  schedulePostReactionCounts(reaction.post, post?.wall);
   res.status(204).send();
 }

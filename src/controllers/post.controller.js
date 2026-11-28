@@ -4,6 +4,7 @@ import { CommentReaction } from '../models/commentReaction.model.js';
 import { Post } from '../models/post.model.js';
 import { Reaction } from '../models/reaction.model.js';
 import { Wall } from '../models/wall.model.js';
+import { broadcastNewPost, broadcastPostDelete, broadcastPostUpdate } from '../realtime.js';
 import { attachReactionCounts } from './commentReaction.controller.js';
 import { isWallMember, canAccessPost } from '../utils/wallAccess.js';
 import { olderThanCursor, parseLimit } from '../utils/pagination.js';
@@ -139,6 +140,10 @@ export async function createPost(req, res) {
   const post = await Post.create({ title, content, author: req.user.sub, wall: wall?.id ?? null });
   await post.populate('author', 'name');
 
+  // Tiempo real: avisa a los conectados que pueden ver el post
+  // (todos si es público, solo miembros si es de un muro).
+  broadcastNewPost(post);
+
   res.status(201).json({ post });
 }
 
@@ -159,6 +164,8 @@ export async function updatePost(req, res) {
     returnDocument: 'after',
   }).populate('author', 'name');
 
+  broadcastPostUpdate(updated);
+
   res.json({ post: updated });
 }
 
@@ -174,6 +181,9 @@ export async function deletePost(req, res) {
     return res.status(403).json({ error: 'Solo el autor puede eliminar este post' });
   }
 
+  // Se emite ANTES de borrar: el doc aún tiene el wall para
+  // calcular a qué sockets les corresponde el evento.
+  broadcastPostDelete(post);
   await post.deleteOne();
 
   // MongoDB no tiene ON DELETE CASCADE: hay que borrar

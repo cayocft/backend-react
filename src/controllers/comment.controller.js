@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Comment } from '../models/comment.model.js';
 import { CommentReaction } from '../models/commentReaction.model.js';
 import { Post } from '../models/post.model.js';
+import { broadcastCommentDelete, broadcastNewComment } from '../realtime.js';
 import { canAccessPost } from '../utils/wallAccess.js';
 import { attachReactionCounts } from './commentReaction.controller.js';
 import { olderThanCursor, parseLimit } from '../utils/pagination.js';
@@ -77,6 +78,10 @@ export async function createComment(req, res) {
   });
   await comment.populate('author', 'name');
 
+  // Aviso en vivo: los sockets que ven el post agregan el comentario
+  // (e incrementan commentsCount) sin refetch.
+  broadcastNewComment(comment, post);
+
   res.status(201).json({ comment });
 }
 
@@ -95,6 +100,10 @@ export async function deleteComment(req, res) {
     return res.status(403).json({ error: 'Solo el autor puede eliminar este comentario' });
   }
 
+  // El post solo se usa para el scope del evento (público vs muro).
+  const post = await Post.findById(comment.post).select('wall');
+
+  broadcastCommentDelete(comment, post);
   await comment.deleteOne();
 
   // MongoDB no tiene ON DELETE CASCADE: borrar las reacciones del comentario

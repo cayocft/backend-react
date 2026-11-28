@@ -1,6 +1,8 @@
+import http from 'node:http';
 import { app } from './app.js';
 import { config } from './config.js';
 import { connectDB } from './db/index.js';
+import { initRealtime } from './realtime.js';
 
 // Conecta a MongoDB antes de aceptar peticiones
 try {
@@ -12,6 +14,11 @@ try {
   process.exit(1);
 }
 
-app.listen(config.port, () => {
+// Un solo servidor HTTP compartido: Express (REST) + WebSocket (/stream)
+const server = http.createServer(app);
+initRealtime(server);
+
+server.listen(config.port, () => {
   console.log(`API lista en http://localhost:${config.port}${config.apiPrefix}`);
+  console.log(`Tiempo real en ws://localhost:${config.port}${config.apiPrefix}/stream`);
 });

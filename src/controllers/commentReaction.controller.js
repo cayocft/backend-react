@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Comment } from '../models/comment.model.js';
 import { CommentReaction } from '../models/commentReaction.model.js';
+import { scheduleCommentReactionCounts } from '../realtime.js';
 import { canAccessPost, postOfComment } from '../utils/wallAccess.js';
 
 const validId = (value) => mongoose.isValidObjectId(value);
@@ -82,11 +83,13 @@ export async function createCommentReaction(req, res) {
   const { commentId } = req.params;
   if (!validId(commentId)) return res.status(400).json({ error: 'ID de comentario inválido' });
 
-  if (!(await Comment.exists({ _id: commentId }))) {
-    return res.status(404).json({ error: 'Comentario no encontrado' });
-  }
+  // postOfComment resuelve comentario + post en una pasada: cubre el
+  // 404 del comentario y el chequeo de muro, y además deja el post
+  // disponible para el scope del evento en vivo.
+  const post = await postOfComment(commentId);
+  if (!post) return res.status(404).json({ error: 'Comentario no encontrado' });
 
-  if (!(await canAccessComment(commentId, req.user.sub))) {
+  if (!(await canAccessPost(post, req.user.sub))) {
     return res.status(403).json({ error: 'No eres miembro del muro de este comentario' });
   }
 
@@ -105,6 +108,9 @@ export async function createCommentReaction(req, res) {
     user: userId,
   });
   await reaction.populate('user', 'name');
+
+  // Aviso en vivo con el conteo agregado (debounced).
+  scheduleCommentReactionCounts(commentId, post.id, post.wall);
 
   // Devolvemos el conteo actualizado para que el frontend
   // no tenga que hacer otra petición.
@@ -126,6 +132,10 @@ export async function deleteCommentReaction(req, res) {
     return res.status(403).json({ error: 'Solo el autor puede eliminar esta reacción' });
   }
 
+  // Resuelve el post del comentario para el scope del evento.
+  const post = await postOfComment(reaction.comment);
+
   await reaction.deleteOne();
+  scheduleCommentReactionCounts(reaction.comment, post?.id ?? null, post?.wall ?? null);
   res.status(204).send();
 }

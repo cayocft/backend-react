@@ -4,6 +4,7 @@ import {
   createPost,
   deletePost,
   getPost,
+  listMyPosts,
   listPosts,
   updatePost,
 } from '../controllers/post.controller.js';
@@ -19,6 +20,8 @@ export const postRouter = Router();
 // Lectura pública (optionalAuth: el token solo se usa para posts de muro),
 // escritura protegida
 postRouter.get('/', listPosts);
+// '/mine' debe ir ANTES de '/:id' para que Express no lo tome como id.
+postRouter.get('/mine', requireAuth, listMyPosts);
 postRouter.get('/:id', optionalAuth, getPost);
 postRouter.post('/', requireAuth, validate(createPostSchema), createPost);
 postRouter.put('/:id', requireAuth, validate(updatePostSchema), updatePost);

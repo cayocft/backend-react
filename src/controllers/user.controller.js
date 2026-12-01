@@ -20,7 +20,9 @@ export async function getUser(req, res) {
   const user = await User.findById(id);
   if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
 
-  const posts = await Post.find({ author: id })
+  // Solo posts públicos: los que escribió dentro de muros de clase
+  // son privados de ese muro y no deben verse en el perfil público.
+  const posts = await Post.find({ author: id, wall: null })
     .sort({ createdAt: -1 })
     .select('title content createdAt');
 

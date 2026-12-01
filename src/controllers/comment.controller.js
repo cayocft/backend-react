@@ -2,8 +2,13 @@ import mongoose from 'mongoose';
 import { Comment } from '../models/comment.model.js';
 import { CommentReaction } from '../models/commentReaction.model.js';
 import { Post } from '../models/post.model.js';
-import { broadcastCommentDelete, broadcastNewComment } from '../realtime.js';
+import {
+  broadcastCommentDelete,
+  broadcastCommentUpdate,
+  broadcastNewComment,
+} from '../realtime.js';
 import { canAccessPost } from '../utils/wallAccess.js';
+import { withinDeleteWindow } from '../utils/deleteWindow.js';
 import { attachReactionCounts } from './commentReaction.controller.js';
 import { olderThanCursor, parseLimit } from '../utils/pagination.js';
 
@@ -85,7 +90,32 @@ export async function createComment(req, res) {
   res.status(201).json({ comment });
 }
 
+// PUT /api-backend/comments/:id  (requiere token, solo el autor)
+// Edita el contenido del comentario (sin límite de tiempo).
+export async function updateComment(req, res) {
+  const { id } = req.params;
+  if (!validId(id)) return res.status(400).json({ error: 'ID inválido' });
+
+  const comment = await Comment.findById(id);
+  if (!comment) return res.status(404).json({ error: 'Comentario no encontrado' });
+
+  if (!comment.author || comment.author.toString() !== req.user.sub) {
+    return res.status(403).json({ error: 'Solo el autor puede editar este comentario' });
+  }
+
+  comment.content = req.body.content;
+  await comment.save();
+  await comment.populate('author', 'name');
+
+  // El post solo se usa para el scope del evento (público vs muro).
+  const post = await Post.findById(comment.post).select('wall');
+  broadcastCommentUpdate(comment, post);
+
+  res.json({ comment });
+}
+
 // DELETE /api-backend/comments/:id  (requiere token, solo el autor)
+// Solo dentro de la ventana de 5 minutos desde su creación.
 export async function deleteComment(req, res) {
   const { id } = req.params;
   if (!validId(id)) return res.status(400).json({ error: 'ID inválido' });
@@ -98,6 +128,11 @@ export async function deleteComment(req, res) {
   }
   if (comment.author.toString() !== req.user.sub) {
     return res.status(403).json({ error: 'Solo el autor puede eliminar este comentario' });
+  }
+  if (!withinDeleteWindow(comment.createdAt)) {
+    return res.status(403).json({
+      error: 'Ya pasó la ventana de 5 minutos para eliminar este comentario',
+    });
   }
 
   // El post solo se usa para el scope del evento (público vs muro).

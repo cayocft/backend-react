@@ -120,6 +120,15 @@ export function broadcastNewComment(comment, post) {
   });
 }
 
+export function broadcastCommentUpdate(comment, post) {
+  deliver('comment:updated', post, {
+    postId: comment.post.toString(),
+    // El comentario editado no trae `reactions`: el frontend hace
+    // merge y conserva los conteos que ya tenía.
+    comment: comment.toJSON(),
+  });
+}
+
 export function broadcastCommentDelete(comment, post) {
   deliver('comment:deleted', post, {
     postId: comment.post.toString(),

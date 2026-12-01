@@ -31,6 +31,20 @@ async function uniqueInviteCode() {
   }
 }
 
+// Agrega a cada muro el total de publicaciones (postsCount) con una
+// sola consulta agregada. Acepta un muro o un array de muros y
+// devuelve el mismo tipo que recibió.
+async function withPostsCount(walls) {
+  const list = Array.isArray(walls) ? walls : [walls];
+  const rows = await Post.aggregate([
+    { $match: { wall: { $in: list.map((w) => w._id) } } },
+    { $group: { _id: '$wall', total: { $sum: 1 } } },
+  ]);
+  const map = new Map(rows.map((r) => [r._id.toString(), r.total]));
+  const attach = (w) => ({ ...w.toJSON(), postsCount: map.get(w.id) ?? 0 });
+  return Array.isArray(walls) ? walls.map(attach) : attach(list[0]);
+}
+
 // POST /api-backend/walls  (requiere token)
 // Crea un muro de clase. El creador queda como owner y primer miembro.
 // La API genera el código de invitación de 6 caracteres.
@@ -48,7 +62,9 @@ export async function createWall(req, res) {
   // debe incluir el nuevo muro para recibir sus posts en vivo.
   await refreshUserWalls(userId(req));
 
-  res.status(201).json({ wall: await wall.populate(['owner', 'members'], 'name') });
+  res.status(201).json({
+    wall: await withPostsCount(await wall.populate(['owner', 'members'], 'name')),
+  });
 }
 
 // GET /api-backend/walls/mine  (requiere token)
@@ -64,7 +80,7 @@ export async function listMyWalls(req, res) {
       .sort({ createdAt: -1 }),
   ]);
 
-  res.json({ owned, joined });
+  res.json({ owned: await withPostsCount(owned), joined: await withPostsCount(joined) });
 }
 
 // POST /api-backend/walls/join  (requiere token)
@@ -90,7 +106,9 @@ export async function joinWall(req, res) {
   // sin necesidad de reconectar.
   await refreshUserWalls(userId(req));
 
-  res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
+  res.json({
+    wall: await withPostsCount(await wall.populate(['owner', 'members'], 'name')),
+  });
 }
 
 // POST /api-backend/walls/:id/leave  (requiere token, miembro)
@@ -117,7 +135,9 @@ export async function leaveWall(req, res) {
   // Sus sockets abiertos dejan de recibir eventos del muro al instante.
   await refreshUserWalls(userId(req));
 
-  res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
+  res.json({
+    wall: await withPostsCount(await wall.populate(['owner', 'members'], 'name')),
+  });
 }
 
 // DELETE /api-backend/walls/:id/members/:userId  (requiere token, solo owner)
@@ -146,7 +166,9 @@ export async function removeMember(req, res) {
   // Los sockets del expulsado dejan de recibir eventos del muro al instante.
   await refreshUserWalls(memberId);
 
-  res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
+  res.json({
+    wall: await withPostsCount(await wall.populate(['owner', 'members'], 'name')),
+  });
 }
 
 // GET /api-backend/walls/:id  (requiere token, solo miembros)
@@ -161,7 +183,7 @@ export async function getWall(req, res) {
     return res.status(403).json({ error: 'No eres miembro de este muro' });
   }
 
-  res.json({ wall });
+  res.json({ wall: await withPostsCount(wall) });
 }
 
 // GET /api-backend/walls/:id/posts  (requiere token, solo miembros)
@@ -256,7 +278,9 @@ export async function hideWall(req, res) {
   // Los miembros conectados dejan de recibir posts de este muro.
   await refreshWallSockets(wall);
 
-  res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
+  res.json({
+    wall: await withPostsCount(await wall.populate(['owner', 'members'], 'name')),
+  });
 }
 
 // POST /api-backend/walls/:id/unhide  (requiere token, solo owner)
@@ -276,5 +300,7 @@ export async function unhideWall(req, res) {
   // Los miembros conectados vuelven a recibir posts de este muro.
   await refreshWallSockets(wall);
 
-  res.json({ wall: await wall.populate(['owner', 'members'], 'name') });
+  res.json({
+    wall: await withPostsCount(await wall.populate(['owner', 'members'], 'name')),
+  });
 }

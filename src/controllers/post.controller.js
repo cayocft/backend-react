@@ -7,6 +7,7 @@ import { Wall } from '../models/wall.model.js';
 import { broadcastNewPost, broadcastPostDelete, broadcastPostUpdate } from '../realtime.js';
 import { attachReactionCounts } from './commentReaction.controller.js';
 import { isWallMember, canAccessPost } from '../utils/wallAccess.js';
+import { withinDeleteWindow } from '../utils/deleteWindow.js';
 import { olderThanCursor, parseLimit } from '../utils/pagination.js';
 
 const validId = (value) => mongoose.isValidObjectId(value);
@@ -72,6 +73,73 @@ export async function listPosts(req, res) {
   const nextCursor = hasMore ? posts[posts.length - 1].id : null;
 
   res.json({ posts: await withCounts(posts), nextCursor });
+}
+
+// GET /api-backend/posts/mine  (requiere token)
+// "Mis publicaciones": los posts PÚBLICOS que escribí en el muro
+// global (wall: null), cada uno con sus comentarios y reacciones
+// embebidos. Los posts que publiqué dentro de muros privados NO
+// aparecen aquí: solo se ven dentro de su muro.
+// Sirve para la vista "Mi actividad" del usuario (botón dentro de
+// Mi Mural). Paginación cursor-based igual que el feed global.
+// La ruta se registra ANTES de /:id para que 'mine' no se tome como id.
+export async function listMyPosts(req, res) {
+  const limit = parseLimit(req.query.limit);
+  const filter = { author: req.user.sub, wall: null };
+
+  if (req.query.cursor) {
+    const { cursor } = req.query;
+    if (!validId(cursor)) return res.status(400).json({ error: 'Cursor inválido' });
+    const cursorPost = await Post.findById(cursor).select('createdAt');
+    if (!cursorPost) return res.status(404).json({ error: 'Cursor no encontrado' });
+    Object.assign(filter, olderThanCursor(cursorPost.createdAt, cursor));
+  }
+
+  const docs = await Post.find(filter)
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(limit + 1)
+    .populate('author', 'name')
+    .populate('wall', 'name');
+
+  const hasMore = docs.length > limit;
+  const posts = docs.slice(0, limit);
+  const nextCursor = hasMore ? posts[posts.length - 1].id : null;
+
+  // Comentarios y reacciones de los posts de ESTA página, en dos
+  // consultas agrupadas (no una por post).
+  const postIds = posts.map((p) => p._id);
+  const [commentDocs, reactionDocs] = await Promise.all([
+    Comment.find({ post: { $in: postIds } })
+      .sort({ createdAt: -1, _id: -1 })
+      .populate('author', 'name'),
+    Reaction.find({ post: { $in: postIds } })
+      .sort({ createdAt: -1, _id: -1 })
+      .populate('user', 'name'),
+  ]);
+
+  // Comentarios con su conteo de reacciones (una query agregada),
+  // luego agrupados por post.
+  const commentsWithCounts = await attachReactionCounts(commentDocs);
+  const commentsByPost = new Map();
+  for (const c of commentsWithCounts) {
+    const key = c.post.toString();
+    if (!commentsByPost.has(key)) commentsByPost.set(key, []);
+    commentsByPost.get(key).push(c);
+  }
+  const reactionsByPost = new Map();
+  for (const r of reactionDocs) {
+    const key = r.post.toString();
+    if (!reactionsByPost.has(key)) reactionsByPost.set(key, []);
+    reactionsByPost.get(key).push(r);
+  }
+
+  const result = (await withCounts(posts)).map((post) => ({
+    ...post,
+    comments: commentsByPost.get(post.id) ?? [],
+    reactionsDetail: reactionsByPost.get(post.id) ?? [],
+  }));
+
+  res.json({ posts: result, nextCursor });
 }
 
 // GET /api-backend/posts/:id  (público, salvo posts de muro)
@@ -179,6 +247,11 @@ export async function deletePost(req, res) {
 
   if (post.author.toString() !== req.user.sub) {
     return res.status(403).json({ error: 'Solo el autor puede eliminar este post' });
+  }
+  if (!withinDeleteWindow(post.createdAt)) {
+    return res.status(403).json({
+      error: 'Ya pasó la ventana de 5 minutos para eliminar este post',
+    });
   }
 
   // Se emite ANTES de borrar: el doc aún tiene el wall para

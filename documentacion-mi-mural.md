@@ -13,23 +13,37 @@ comentar y reaccionar sin que el resto del mundo lo vea.
 
 ## Índice
 
+- [Antes de empezar](#antes-de-empezar)
 - [¿Qué es un muro de clase?](#qué-es-un-muro-de-clase)
 - [Reglas importantes](#reglas-importantes)
 - [Información general](#información-general)
 - [Resumen de endpoints](#resumen-de-endpoints)
+- [Qué endpoint alimenta cada vista](#qué-endpoint-alimenta-cada-vista)
 - [Crear un muro — `POST /walls`](#crear-un-muro--post-walls)
-- ["Mi Mural" — `GET /walls/mine`](#mi-mural--get-wallsmine)
+- [Mis muros (lista) — `GET /walls/mine`](#mis-muros-lista--get-wallsmine)
 - [Unirse a un muro — `POST /walls/join`](#unirse-a-un-muro--post-wallsjoin)
 - [Abandonar un muro — `POST /walls/:id/leave`](#abandonar-un-muro--post-wallsidleave)
 - [Quitar un miembro — `DELETE /walls/:id/members/:userId`](#quitar-un-miembro--delete-wallsidmembersuserid)
 - [Detalle del muro — `GET /walls/:id`](#detalle-del-muro--get-wallsid)
 - [Posts de un muro — `GET /walls/:id/posts`](#posts-de-un-muro--get-wallsidposts)
-- ["Mi mural" — feed agregado — `GET /walls/feed`](#mi-mural--feed-agregado--get-wallsfeed)
+- [Feed agregado de mis muros — `GET /walls/feed`](#feed-agregado-de-mis-muros--get-wallsfeed)
 - [Publicar dentro de un muro — `POST /posts` + `wallId`](#publicar-dentro-de-un-muro--post-posts--wallid)
 - [Ocultar / mostrar un muro — `POST /walls/:id/hide` y `/unhide`](#ocultar--mostrar-un-muro--post-wallsidhide-y-unhide)
 - [Tiempo real en los muros](#tiempo-real-en-los-muros)
 - [Ejemplos con `fetch`](#ejemplos-con-fetch)
 - [Diferencias rápidas: feed global vs muro](#diferencias-rápidas-feed-global-vs-muro)
+
+---
+
+## Antes de empezar
+
+Esta guía asume que **ya tienes el login funcionando** (ver
+[documentacion.md](./documentacion.md), sección Autenticación):
+
+1. `POST /auth/login` → guarda el `token` que devuelve.
+2. **Todas** las llamadas de muros llevan el header
+   `Authorization: Bearer <token>` — sin excepción.
+3. Los `id` son ObjectId de 24 caracteres hex — trátalos como texto.
 
 ---
 
@@ -41,8 +55,13 @@ personas que entran a la sala ven lo que se escribe ahí.
 - Cualquier usuario puede **crear** un muro con un nombre
   (ej: "Taller de Bases de Datos — Sección 3").
 - Al crearlo, el backend genera un **código de invitación** único de
-  6 caracteres alfanuméricos (ej: `H64VZT`). Solo el dueño lo comparte
-  por fuera (WhatsApp, correo, pizarra...).
+  6 caracteres alfanuméricos (ej: `H64VZT`). El dueño lo comparte por
+  fuera (WhatsApp, correo, pizarra...).
+  > Ojo: el código **lo puede ver cualquier miembro** (viene en
+  > `GET /walls/:id` y `/walls/mine`), igual que el código de clase de
+  > Google Classroom — es una invitación, no una contraseña secreta.
+  > Si se filtra, el dueño puede expulsar al intruso con
+  > `DELETE /walls/:id/members/:userId`.
 - Quien tenga el código puede **unirse** al muro.
 - Dentro del muro los miembros pueden **crear publicaciones, comentar
   y reaccionar**, igual que en el feed público — con la misma
@@ -72,13 +91,16 @@ personas que entran a la sala ven lo que se escribe ahí.
   `Authorization: Bearer <token>`
 - **Formato:** JSON (`Content-Type: application/json`)
 - Los `id` son ObjectId de MongoDB (strings de 24 caracteres hex).
+- Todo objeto `wall` incluye `postsCount`: el total de publicaciones
+  hechas dentro de ese muro (para mostrar "12 publicaciones" en la
+  card sin pedir los posts).
 
 ## Resumen de endpoints
 
 | Método | Ruta | Descripción |
 | --- | --- | --- |
 | POST | `/walls` | Crear un muro (genera el código de invitación) |
-| GET | `/walls/mine` | "Mi Mural": muros que creé (`owned`) + a los que me uní (`joined`) |
+| GET | `/walls/mine` | Lista de mis muros: los que creé (`owned`) + a los que me uní (`joined`) |
 | POST | `/walls/join` | Unirse a un muro con su código |
 | POST | `/walls/:id/leave` | Abandonar un muro (miembros, no el dueño) |
 | DELETE | `/walls/:id/members/:userId` | Expulsar a un miembro (solo owner) |
@@ -92,6 +114,27 @@ personas que entran a la sala ven lo que se escribe ahí.
 > **mismos** de siempre (`/posts/:postId/comments`, `/reactions`, etc.)
 > — funcionan igual, solo que ahora exigen membresía. Ver
 > [documentacion.md](./documentacion.md).
+
+## Qué endpoint alimenta cada vista
+
+Mapa rápido para quien construye la pantalla:
+
+| Pantalla de tu app | Endpoint(s) que la alimentan |
+| --- | --- |
+| Sección "Mis muros" | `GET /walls/mine` → `owned` (los que creé) + `joined` (los que me uní) |
+| Crear muro (form) | `POST /walls` → muestra el `inviteCode` para copiar/compartir |
+| Unirse con código (input) | `POST /walls/join` |
+| Detalle de un muro | `GET /walls/:id` + `GET /walls/:id/posts` + composer con `POST /posts` + `wallId` |
+| Feed agregado "Mi mural" | `GET /walls/feed` (posts de todos mis muros en una lista) |
+| Panel del dueño | `GET /walls/:id` (miembros) + `DELETE /walls/:id/members/:userId` + `hide`/`unhide` |
+| Botón "salir del muro" | `POST /walls/:id/leave` |
+| Botón "Mi actividad" | `GET /posts/mine` (solo mis posts PÚBLICOS del muro global, con comentarios y reacciones embebidos; ver [documentacion.md](./documentacion.md)) |
+
+> **No confundas**: `GET /walls/mine` devuelve la **lista de muros**
+> (para la sección de navegación) y `GET /walls/feed` devuelve los
+> **posts** de todos tus muros mezclados (para el feed). Son cosas
+> distintas — la primera es "a qué muros pertenezco", la segunda es
+> "qué se publicó en ellos".
 
 ---
 
@@ -119,6 +162,7 @@ Crea un muro de clase. El backend genera el código de invitación.
     "owner": { "id": "507f1f77bcf86cd799439011", "name": "Docente" },
     "members": [{ "id": "507f1f77bcf86cd799439011", "name": "Docente" }],
     "hidden": false,
+    "postsCount": 0,
     "createdAt": "2026-11-25T02:57:03.276Z"
   }
 }
@@ -136,10 +180,11 @@ Crea un muro de clase. El backend genera el código de invitación.
 
 ---
 
-## "Mi Mural" — `GET /walls/mine`
+## Mis muros (lista) — `GET /walls/mine`
 
-Devuelve los muros del usuario **separados en dos grupos**: los que
-creó (`owned`) y los que se unió con código (`joined`). **Requiere token.**
+Devuelve la **lista de muros** del usuario separada en dos grupos:
+los que creó (`owned`) y los que se unió con código (`joined`).
+Es lo que alimenta la sección "Mis muros" de tu app. **Requiere token.**
 
 **Respuesta `200 OK`:**
 
@@ -153,6 +198,7 @@ creó (`owned`) y los que se unió con código (`joined`). **Requiere token.**
       "owner": { "id": "...", "name": "Docente" },
       "members": [{ "id": "...", "name": "Docente" }, { "id": "...", "name": "Estudiante" }],
       "hidden": false,
+      "postsCount": 12,
       "createdAt": "2026-11-25T02:57:03.276Z"
     }
   ],
@@ -170,7 +216,7 @@ creó (`owned`) y los que se unió con código (`joined`). **Requiere token.**
 > - `owned` → muros que **yo creé**. Incluye los ocultos (`hidden: true`)
 >   para que el dueño pueda volver a mostrarlos.
 > - `joined` → muros a los que **me uní con código**. Los muros ocultos
->   **no aparecen** aquí: para los miembros "desaparecen" del Mi mural.
+>   **no aparecen** aquí: para los miembros "desaparecen" de su lista.
 > - Cada muro trae `members` con la lista de integrantes — útil para
 >   mostrar "12 miembros" o la lista de quiénes están.
 
@@ -275,6 +321,7 @@ Devuelve el muro con `owner` y `members` (nombre de cada usuario).
       { "id": "...", "name": "Estudiante" }
     ],
     "hidden": false,
+    "postsCount": 12,
     "createdAt": "2026-11-25T02:57:03.276Z"
   }
 }
@@ -332,12 +379,12 @@ GET /walls/6b064e7f6c78fed3e3683ddc/posts?limit=10&cursor=<nextCursor>
 
 ---
 
-## "Mi mural" — feed agregado — `GET /walls/feed`
+## Feed agregado de mis muros — `GET /walls/feed`
 
-El corazón de la función: devuelve **todos los posts de todos los
-muros visibles para mí** (los que creé + los que me uní, excluyendo
-los ocultos), mezclados en un solo feed ordenado por fecha.
-**Requiere token.**
+Devuelve **todos los posts de todos los muros visibles para mí**
+(los que creé + los que me uní, excluyendo los ocultos), mezclados
+en un solo feed ordenado por fecha. Es lo que alimenta la vista
+"Mi mural". **Requiere token.**
 
 **Query params:** iguales que `/walls/:id/posts` (`limit`, `cursor`).
 
@@ -500,7 +547,7 @@ while (hayMas) {
 }
 ```
 
-### "Mi Mural" con separación creados/unidos
+### Lista de muros: creados vs unidos
 
 ```js
 const res = await fetch(`${API}/walls/mine`, { headers });

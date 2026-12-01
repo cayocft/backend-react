@@ -76,6 +76,7 @@ Todos son JSON con una clave `type`:
 | `post:updated` | Alguien edita un post | `{ type, scope, wallId, post }` |
 | `post:deleted` | Alguien elimina un post | `{ type, scope, wallId, postId }` |
 | `comment:new` | Alguien comenta un post | `{ type, scope, wallId, postId, comment }` |
+| `comment:updated` | Alguien edita un comentario | `{ type, scope, wallId, postId, comment }` |
 | `comment:deleted` | Alguien elimina un comentario | `{ type, scope, wallId, postId, commentId }` |
 | `reaction:changed` | Cambian las reacciones de un post | `{ type, scope, wallId, postId, counts }` |
 | `comment-reaction:changed` | Cambian las reacciones de un comentario | `{ type, scope, wallId, postId, commentId, counts }` |
@@ -239,6 +240,10 @@ usePostStream((msg) => {
   if (msg.postId !== postActual.id) return;    // solo el post en pantalla
   if (msg.type === 'comment:new')
     setComments((c) => [msg.comment, ...c]);
+  if (msg.type === 'comment:updated')
+    setComments((c) =>
+      c.map((x) => (x.id === msg.comment.id ? { ...x, ...msg.comment } : x)),
+    );
   if (msg.type === 'comment:deleted')
     setComments((c) => c.filter((x) => x.id !== msg.commentId));
   if (msg.type === 'comment-reaction:changed')
@@ -294,12 +299,14 @@ O con `wscat` en la terminal: `npx wscat -c "wss://.../stream?token=..."`.
 - **Prepend y paginación conviven**: insertar posts nuevos arriba de la
   lista NO rompe `nextCursor`, porque el cursor apunta al post más
   antiguo que cargaste.
-- **Eventos que NO existen** (no los busques): comentarios no se
-  editan, no hay eventos al unirse/ocultar muros ni al salir de ellos
-  (el efecto es que cambian los eventos que recibes, ver
+- **Eventos que NO existen** (no los busques): no hay eventos al
+  unirse/ocultar muros ni al salir de ellos (el efecto es que cambian
+  los eventos que recibes, ver
   [Eventos y muros de clase](#eventos-y-muros-de-clase)), ni cambios de
   perfil de usuario, ni reacciones individuales (solo `counts`
   agregados).
+- **`comment:updated`**: el `comment` del payload NO trae `reactions` —
+  haz merge sobre el comentario existente y conserva sus conteos.
 - **CORS no aplica** al WebSocket: el token en la URL es suficiente,
   no hay que configurar nada extra.
 - Si el usuario hace login nuevo (token distinto), cierra y reconecta

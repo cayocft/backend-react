@@ -23,6 +23,7 @@ Esta es la guía para consumir el backend desde tu frontend.
 - [Posts](#posts)
   - [GET `/posts`](#get-posts)
   - [GET `/posts/:id`](#get-postsid)
+  - [GET `/posts/mine`](#get-postsmine)
   - [POST `/posts`](#post-posts)
   - [PUT `/posts/:id`](#put-postsid)
   - [DELETE `/posts/:id`](#delete-postsid)
@@ -33,6 +34,7 @@ Esta es la guía para consumir el backend desde tu frontend.
 - [Comentarios](#comentarios)
   - [GET `/posts/:postId/comments`](#get-postspostidcomments)
   - [POST `/posts/:postId/comments`](#post-postspostidcomments)
+  - [PUT `/comments/:id`](#put-commentsid)
   - [DELETE `/comments/:id`](#delete-commentsid)
 - [Reacciones a comentarios](#reacciones-a-comentarios)
   - [GET `/comments/:commentId/reactions`](#get-commentscommentidreactions)
@@ -97,15 +99,17 @@ API lista en https://backend-react-fcsl.onrender.com/api-backend
 | GET | `/auth/me` | Sí | Datos del usuario autenticado |
 | GET | `/posts` | No | Feed global: solo posts públicos (`wall: null`), paginados |
 | GET | `/posts/:id` | No* | Post completo: autor, conteos, preview de comentarios y reacciones |
+| GET | `/posts/mine` | Sí | Mis posts PÚBLICOS (`wall: null`) con comentarios y reacciones embebidos |
 | POST | `/posts` | Sí | Crear un post (`wallId` opcional → publicar en un muro) |
 | PUT | `/posts/:id` | Sí | Editar un post (solo el autor) |
-| DELETE | `/posts/:id` | Sí | Eliminar un post (solo el autor) |
+| DELETE | `/posts/:id` | Sí | Eliminar un post (solo el autor, dentro de 5 min de creado) |
 | GET | `/posts/:postId/reactions` | No* | Ver reacciones de un post |
 | POST | `/posts/:postId/reactions` | Sí | Reaccionar a un post |
 | DELETE | `/reactions/:id` | Sí | Quitar una reacción (solo el autor) |
 | GET | `/posts/:postId/comments` | No* | Comentarios paginados (`limit`/`cursor` → `nextCursor`) |
 | POST | `/posts/:postId/comments` | Sí | Comentar un post |
-| DELETE | `/comments/:id` | Sí | Eliminar un comentario (solo el autor) |
+| PUT | `/comments/:id` | Sí | Editar un comentario (solo el autor) |
+| DELETE | `/comments/:id` | Sí | Eliminar un comentario (solo el autor, dentro de 5 min de creado) |
 | GET | `/comments/:commentId/reactions` | No* | Ver reacciones de un comentario |
 | POST | `/comments/:commentId/reactions` | Sí | Reaccionar a un comentario |
 | DELETE | `/comment-reactions/:id` | Sí | Quitar una reacción de un comentario (solo el autor) |
@@ -371,6 +375,61 @@ Ejemplo: `GET https://backend-react-fcsl.onrender.com/api-backend/posts/507f191e
 **Errores posibles:** 400 si el ID no es válido o `commentsLimit` es
 inválido, 404 si no existe.
 
+### GET `/posts/mine`
+
+"Mis publicaciones": devuelve **los posts públicos que escribí** en el
+muro global (`wall: null`), cada uno con sus **comentarios y
+reacciones embebidos**. Pensado para la vista "Mi actividad" del
+usuario (ej: un botón dentro de Mi Mural). **Requiere token** y misma
+paginación cursor que `GET /posts` (`limit` default 10, máx 50;
+`&cursor=<nextCursor>`).
+
+> Los posts que publiqué **dentro de muros privados NO aparecen aquí**
+> — solo se ven dentro de su muro (`GET /walls/:id/posts`).
+
+**Respuesta `200 OK`:**
+
+```json
+{
+  "posts": [
+    {
+      "id": "6b064ed36c78fed3e3683ddd",
+      "title": "Mi post",
+      "content": "...",
+      "createdAt": "2026-11-25T02:58:27.245Z",
+      "author": { "id": "...", "name": "Estudiante" },
+      "wall": null,
+      "reactions": { "like": 2 },
+      "commentsCount": 1,
+      "comments": [
+        {
+          "id": "...",
+          "content": "Buen aporte",
+          "createdAt": "...",
+          "author": { "id": "...", "name": "Docente" },
+          "reactions": { "love": 1 }
+        }
+      ],
+      "reactionsDetail": [
+        { "id": "...", "type": "like", "user": { "id": "...", "name": "Docente" }, "createdAt": "..." }
+      ]
+    }
+  ],
+  "nextCursor": "6b064ed36c78fed3e3683ddd"
+}
+```
+
+> - `wall` siempre viene `null` aquí (solo posts públicos).
+> - `comments` trae **todos** los comentarios del post (con su conteo
+>   de reacciones), y `reactionsDetail` a cada reacción con quién la
+>   hizo — no hay que pedir nada más por separado.
+> - Igual que `GET /users/:id`: ambos devuelven solo posts públicos.
+>   La diferencia es que `/posts/mine` trae los comentarios y
+>   reacciones embebidos y va paginado para lazy load.
+
+**Errores posibles:** 400 cursor inválido, 401 sin token,
+404 cursor no corresponde a un post.
+
 ### POST `/posts`
 
 Crea un post. El autor se toma del token (no se envía en el body).
@@ -436,9 +495,17 @@ Se pueden enviar uno o ambos campos (`title`, `content`).
 
 Elimina un post. **Requiere token y solo el autor puede eliminarlo.**
 
+> **⏱️ Ventana de 5 minutos:** un post solo se puede eliminar dentro
+> de los **5 minutos posteriores a su creación**. Pasado ese tiempo
+> el DELETE responde `403`
+> `{"error": "Ya pasó la ventana de 5 minutos para eliminar este post"}`.
+> La misma regla aplica a `DELETE /comments/:id`.
+> (Editar no tiene límite de tiempo — solo eliminar.)
+
 **Respuesta:** `204 No Content` (sin body).
 
-**Errores posibles:** 401, 403, 404 (igual que PUT).
+**Errores posibles:** 401, 403 (no eres el autor **o** pasó la ventana
+de 5 min), 404 (igual que PUT).
 
 ---
 
@@ -678,16 +745,37 @@ Crea un comentario. **Requiere token.**
 | 403 | Post de muro y no eres miembro | `{"error": "No eres miembro del muro de este post"}` |
 | 404 | El post no existe | `{"error": "Post no encontrado"}` |
 
+### PUT `/comments/:id`
+
+Edita el contenido de un comentario. **Requiere token y solo el autor
+puede editarlo** (`403` si es de otro usuario). Sin límite de tiempo.
+
+**Body:**
+
+```json
+{ "content": "Comentario corregido" }
+```
+
+**Respuesta `200 OK`:** `{ "comment": {...} }` con el contenido nuevo.
+
+**Errores posibles:** 400 si el ID no es válido o `content` queda
+vacío, 401 sin token, 403 si no eres el autor, 404 si no existe.
+
 ### DELETE `/comments/:id`
 
 Elimina un comentario por su `id`. **Requiere token y solo el autor
 puede eliminarlo** (`403` si es de otro usuario o es un comentario
 anónimo antiguo).
 
+> **⏱️ Ventana de 5 minutos:** igual que los posts, un comentario solo
+> se puede eliminar dentro de los **5 minutos posteriores a su
+> creación** → `403`
+> `{"error": "Ya pasó la ventana de 5 minutos para eliminar este comentario"}`.
+
 **Respuesta:** `204 No Content` (sin body).
 
 **Errores posibles:** 400 si el ID no es válido, 401 sin token,
-403 si no eres el autor, 404 si no existe.
+403 si no eres el autor **o pasó la ventana de 5 min**, 404 si no existe.
 
 > Al borrar un comentario también se eliminan **sus reacciones**.
 

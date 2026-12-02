@@ -68,19 +68,25 @@ export async function createWall(req, res) {
 }
 
 // GET /api-backend/walls/mine  (requiere token)
-// "Mi Mural de clase": separa los muros que YO creé (owned) de los
-// que me UNÍ con código (joined). Los muros ocultos no aparecen
-// en joined (solo el owner los sigue viendo en owned).
+// "Mi Mural de clase": separa los muros que YO creé en activos
+// (owned) y archivados (archived = ocultos), más los que me UNÍ
+// con código (joined). Los muros ocultos solo le aparecen al owner
+// en archived — para el resto no existen.
 export async function listMyWalls(req, res) {
   const me = userId(req);
 
-  const [owned, joined] = await Promise.all([
-    Wall.find({ owner: me }).sort({ createdAt: -1 }),
+  const [owned, archived, joined] = await Promise.all([
+    Wall.find({ owner: me, hidden: { $ne: true } }).sort({ createdAt: -1 }),
+    Wall.find({ owner: me, hidden: true }).sort({ createdAt: -1 }),
     Wall.find({ members: me, owner: { $ne: me }, hidden: { $ne: true } })
       .sort({ createdAt: -1 }),
   ]);
 
-  res.json({ owned: await withPostsCount(owned), joined: await withPostsCount(joined) });
+  res.json({
+    owned: await withPostsCount(owned),
+    archived: await withPostsCount(archived),
+    joined: await withPostsCount(joined),
+  });
 }
 
 // POST /api-backend/walls/join  (requiere token)

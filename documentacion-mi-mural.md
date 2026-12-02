@@ -100,7 +100,7 @@ personas que entran a la sala ven lo que se escribe ahí.
 | Método | Ruta | Descripción |
 | --- | --- | --- |
 | POST | `/walls` | Crear un muro (genera el código de invitación) |
-| GET | `/walls/mine` | Lista de mis muros: los que creé (`owned`) + a los que me uní (`joined`) |
+| GET | `/walls/mine` | Mis muros en 3 grupos: activos que creé (`owned`), archivados (`archived`), unidos (`joined`) |
 | POST | `/walls/join` | Unirse a un muro con su código |
 | POST | `/walls/:id/leave` | Abandonar un muro (miembros, no el dueño) |
 | DELETE | `/walls/:id/members/:userId` | Expulsar a un miembro (solo owner) |
@@ -121,7 +121,7 @@ Mapa rápido para quien construye la pantalla:
 
 | Pantalla de tu app | Endpoint(s) que la alimentan |
 | --- | --- |
-| Sección "Mis muros" | `GET /walls/mine` → `owned` (los que creé) + `joined` (los que me uní) |
+| Sección "Mis muros" | `GET /walls/mine` → `owned` (activos que creé) + `archived` (ocultos míos) + `joined` (los que me uní) |
 | Crear muro (form) | `POST /walls` → muestra el `inviteCode` para copiar/compartir |
 | Unirse con código (input) | `POST /walls/join` |
 | Detalle de un muro | `GET /walls/:id` + `GET /walls/:id/posts` + composer con `POST /posts` + `wallId` |
@@ -182,9 +182,10 @@ Crea un muro de clase. El backend genera el código de invitación.
 
 ## Mis muros (lista) — `GET /walls/mine`
 
-Devuelve la **lista de muros** del usuario separada en dos grupos:
-los que creó (`owned`) y los que se unió con código (`joined`).
-Es lo que alimenta la sección "Mis muros" de tu app. **Requiere token.**
+Devuelve la **lista de muros** del usuario separada en tres grupos:
+los activos que creó (`owned`), los que archivó (`archived`) y los
+que se unió con código (`joined`). Es lo que alimenta la sección
+"Mis muros" de tu app. **Requiere token.**
 
 **Respuesta `200 OK`:**
 
@@ -202,6 +203,15 @@ Es lo que alimenta la sección "Mis muros" de tu app. **Requiere token.**
       "createdAt": "2026-11-25T02:57:03.276Z"
     }
   ],
+  "archived": [
+    {
+      "id": "6b07bbbb6c78fed3e3683def",
+      "name": "Curso del semestre pasado",
+      "hidden": true,
+      "postsCount": 34,
+      ...
+    }
+  ],
   "joined": [
     {
       "id": "6b07aaaa6c78fed3e3683abc",
@@ -213,10 +223,15 @@ Es lo que alimenta la sección "Mis muros" de tu app. **Requiere token.**
 }
 ```
 
-> - `owned` → muros que **yo creé**. Incluye los ocultos (`hidden: true`)
->   para que el dueño pueda volver a mostrarlos.
-> - `joined` → muros a los que **me uní con código**. Los muros ocultos
->   **no aparecen** aquí: para los miembros "desaparecen" de su lista.
+> - `owned` → muros que **yo creé** y están **activos**
+>   (`hidden: false`).
+> - `archived` → muros que **yo creé** y **oculté** (`hidden: true`).
+>   "Archivar" permite limpiar el mural sin perder nada: el muro
+>   sigue existiendo con todo su contenido y se reactiva con
+>   `POST /walls/:id/unhide`.
+> - `joined` → muros a los que **me uní con código**. Los muros
+>   ocultos **no aparecen** aquí: para los miembros "desaparecen" de
+>   su lista (solo el owner los ve, en su `archived`).
 > - Cada muro trae `members` con la lista de integrantes — útil para
 >   mostrar "12 miembros" o la lista de quiénes están.
 
@@ -453,8 +468,9 @@ Solo el **dueño** puede ocultar o volver a mostrar su muro.
 
 - El muro **desaparece** del `joined` de `/walls/mine` de los miembros.
 - Sus posts **desaparecen** de `/walls/feed` de los miembros.
-- El dueño **sigue viéndolo** en su `owned` (con `hidden: true`) y
-  puede usar `/unhide` para reactivarlo.
+- El dueño lo ve en el grupo **`archived`** de su `/walls/mine`
+  (con `hidden: true`) — el muro "archivado" conserva todo su
+  contenido y puede usar `/unhide` para reactivarlo.
 - El código de invitación sigue existiendo, pero `/walls/join` responde
   `404` mientras esté oculto (no se puede entrar a un muro oculto).
 
@@ -547,14 +563,15 @@ while (hayMas) {
 }
 ```
 
-### Lista de muros: creados vs unidos
+### Lista de muros: activos vs archivados vs unidos
 
 ```js
 const res = await fetch(`${API}/walls/mine`, { headers });
-const { owned, joined } = await res.json();
+const { owned, archived, joined } = await res.json();
 
-// owned  → "Mis muros" (los que creé, incluye ocultos)
-// joined → "Muros a los que me uní"
+// owned    → "Mis muros" activos (los que creé)
+// archived → "Archivados" (los que creé y oculté — solo el owner los ve)
+// joined   → "Muros a los que me uní"
 ```
 
 ### Publicar en el muro desde la vista de detalle

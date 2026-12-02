@@ -9,6 +9,10 @@ const userSchema = new Schema(
     rut: { type: String, required: true, unique: true },
     email: { type: String, required: true, unique: true },
     passwordHash: { type: String, required: true },
+    // Sistema de "amigos": a quién sigo y quién me sigue.
+    // Mismo patrón que members[] en Wall.
+    following: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    followers: [{ type: Schema.Types.ObjectId, ref: 'User' }],
   },
   {
     // Agrega createdAt automáticamente (sin updatedAt: la API no lo expone)

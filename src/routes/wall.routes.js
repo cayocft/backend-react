@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { activateManageWindow } from '../controllers/topic.controller.js';
 import {
   createWall,
   getWall,
@@ -30,3 +31,4 @@ wallRouter.get('/:id', requireAuth, getWall);
 wallRouter.get('/:id/posts', requireAuth, listWallPosts);
 wallRouter.post('/:id/hide', requireAuth, hideWall);
 wallRouter.post('/:id/unhide', requireAuth, unhideWall);
+wallRouter.post('/:id/manage', requireAuth, activateManageWindow);

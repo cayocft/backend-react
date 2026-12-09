@@ -1,8 +1,17 @@
 import http from 'node:http';
 import { app } from './app.js';
-import { config } from './config.js';
+import { config, validateR2Config } from './config.js';
 import { connectDB } from './db/index.js';
 import { initRealtime } from './realtime.js';
+
+// Sin credenciales de R2 el servidor no puede firmar subidas ni
+// descargas: fallamos rápido con un mensaje claro.
+try {
+  validateR2Config();
+} catch (err) {
+  console.error(err.message);
+  process.exit(1);
+}
 
 // Conecta a MongoDB antes de aceptar peticiones
 try {

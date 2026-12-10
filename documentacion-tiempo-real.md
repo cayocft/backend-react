@@ -80,6 +80,7 @@ Todos son JSON con una clave `type`:
 | `comment:deleted` | Alguien elimina un comentario | `{ type, scope, wallId, postId, commentId }` |
 | `reaction:changed` | Cambian las reacciones de un post | `{ type, scope, wallId, postId, counts }` |
 | `comment-reaction:changed` | Cambian las reacciones de un comentario | `{ type, scope, wallId, postId, commentId, counts }` |
+| `notification:new` | Nueva notificación personal (solo al destinatario) | `{ type, notification }` |
 
 > **`counts`** es el conteo agregado por tipo: `{ like: 3, sad: 1 }`.
 > El backend NO envía un evento por cada reacción: si llegan varias
@@ -104,6 +105,9 @@ y filtra por ti — nunca recibirás eventos de un muro al que no perteneces:
   los usuarios conectados**. Corresponde al feed de `GET /posts`.
 - `scope: 'wall'` → post de un muro de clase: solo lo reciben los
   **miembros del muro** que estén conectados. El evento incluye `wallId`.
+- `notification:new` → **no lleva scope**: es personal y va solo a los
+  sockets del usuario destinatario. Ver la sección "Notificaciones"
+  de `Red social comunidad completa.md` para su payload completo.
 
 ## Eventos y muros de clase
 

@@ -199,6 +199,18 @@ export function scheduleCommentReactionCounts(commentId, postId, wall) {
   });
 }
 
+// Envía un evento a TODOS los sockets de UN usuario específico.
+// A diferencia de deliverEvent (que filtra por muro), las
+// notificaciones son personales: no dependen del scope del post.
+export function sendToUser(userId, event) {
+  const set = socketsByUser.get(String(userId));
+  if (!set?.size) return;
+  const raw = JSON.stringify(event);
+  for (const ws of set) {
+    if (ws.readyState === ws.OPEN) ws.send(raw);
+  }
+}
+
 // Adjunta el servidor WS al servidor HTTP de Express.
 export function initRealtime(server) {
   const wss = new WebSocketServer({ noServer: true });

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { Post } from '../models/post.model.js';
 import { User } from '../models/user.model.js';
+import { notify } from '../utils/notify.js';
 
 const validId = (value) => mongoose.isValidObjectId(value);
 
@@ -61,7 +62,14 @@ export async function getUser(req, res) {
 
   // Email y RUT no se exponen en el perfil público.
   const { email: _email, rut: _rut, ...publicUser } = user.toJSON();
-  res.json({ user: { ...publicUser, posts } });
+  res.json({
+    user: {
+      ...publicUser,
+      followersCount: user.followers.length,
+      followingCount: user.following.length,
+      posts,
+    },
+  });
 }
 
 // POST /api-backend/users/:id/follow  (requiere token)
@@ -84,6 +92,10 @@ export async function followUser(req, res) {
     User.findByIdAndUpdate(req.user.sub, { $addToSet: { following: id } }),
     User.findByIdAndUpdate(id, { $addToSet: { followers: req.user.sub } }),
   ]);
+
+  // Notificación al usuario seguido (no-bloqueante).
+  notify({ recipient: id, actor: req.user.sub, type: 'follow' })
+    .catch((err) => console.error(`notify follow: ${err.message}`));
 
   res.json({ following: true, followersCount: target.followers.length + 1 });
 }
@@ -115,4 +127,11 @@ export async function unfollowUser(req, res) {
 export async function listFollowing(req, res) {
   const me = await User.findById(req.user.sub).populate('following', 'name lastName');
   res.json({ following: me.following ?? [] });
+}
+
+// GET /api-backend/users/me/followers  (requiere token)
+// Quiénes ME siguen a mí. Solo el propio usuario autenticado.
+export async function listFollowers(req, res) {
+  const me = await User.findById(req.user.sub).populate('followers', 'name lastName');
+  res.json({ followers: me.followers ?? [] });
 }

@@ -8,6 +8,7 @@ import {
   broadcastNewComment,
 } from '../realtime.js';
 import { canAccessPost } from '../utils/wallAccess.js';
+import { notify } from '../utils/notify.js';
 import { withinDeleteWindow } from '../utils/deleteWindow.js';
 import { attachReactionCounts } from './commentReaction.controller.js';
 import { olderThanCursor, parseLimit } from '../utils/pagination.js';
@@ -67,7 +68,7 @@ export async function createComment(req, res) {
   const { postId } = req.params;
   if (!validId(postId)) return res.status(400).json({ error: 'ID de post inválido' });
 
-  const post = await Post.findById(postId).select('wall');
+  const post = await Post.findById(postId).select('wall author');
   if (!post) return res.status(404).json({ error: 'Post no encontrado' });
 
   if (post.wall && !(await canAccessPost(post, req.user.sub))) {
@@ -86,6 +87,15 @@ export async function createComment(req, res) {
   // Aviso en vivo: los sockets que ven el post agregan el comentario
   // (e incrementan commentsCount) sin refetch.
   broadcastNewComment(comment, post);
+
+  // Notificación al autor del post (no-bloqueante).
+  notify({
+    recipient: post.author,
+    actor: req.user.sub,
+    type: 'comment:on-post',
+    post: post.id,
+    comment: comment.id,
+  }).catch((err) => console.error(`notify comment:on-post: ${err.message}`));
 
   res.status(201).json({ comment });
 }

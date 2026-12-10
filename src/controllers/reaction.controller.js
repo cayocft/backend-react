@@ -3,6 +3,7 @@ import { Post } from '../models/post.model.js';
 import { Reaction } from '../models/reaction.model.js';
 import { schedulePostReactionCounts } from '../realtime.js';
 import { canAccessPost } from '../utils/wallAccess.js';
+import { notify } from '../utils/notify.js';
 
 const validId = (value) => mongoose.isValidObjectId(value);
 
@@ -53,7 +54,7 @@ export async function createReaction(req, res) {
   const { postId } = req.params;
   if (!validId(postId)) return res.status(400).json({ error: 'ID de post inválido' });
 
-  const post = await Post.findById(postId).select('wall');
+  const post = await Post.findById(postId).select('wall author');
   if (!post) return res.status(404).json({ error: 'Post no encontrado' });
 
   if (post.wall && !(await canAccessPost(post, req.user.sub))) {
@@ -75,6 +76,15 @@ export async function createReaction(req, res) {
   // Aviso en vivo: los sockets reciben el conteo agregado (debounced)
   // y actualizan sus contadores sin refetch.
   schedulePostReactionCounts(postId, post.wall);
+
+  // Notificación al autor del post (no-bloqueante).
+  notify({
+    recipient: post.author,
+    actor: userId,
+    type: 'reaction:on-post',
+    reaction: type,
+    post: postId,
+  }).catch((err) => console.error(`notify reaction:on-post: ${err.message}`));
 
   // Devolvemos el conteo actualizado para que el frontend
   // no tenga que hacer otra petición.

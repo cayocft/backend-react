@@ -3,6 +3,7 @@ import { Comment } from '../models/comment.model.js';
 import { CommentReaction } from '../models/commentReaction.model.js';
 import { scheduleCommentReactionCounts } from '../realtime.js';
 import { canAccessPost, postOfComment } from '../utils/wallAccess.js';
+import { notify } from '../utils/notify.js';
 
 const validId = (value) => mongoose.isValidObjectId(value);
 
@@ -111,6 +112,17 @@ export async function createCommentReaction(req, res) {
 
   // Aviso en vivo con el conteo agregado (debounced).
   scheduleCommentReactionCounts(commentId, post.id, post.wall);
+
+  // Notificación al autor del comentario (no-bloqueante).
+  const target = await Comment.findById(commentId).select('author');
+  notify({
+    recipient: target?.author,
+    actor: userId,
+    type: 'reaction:on-comment',
+    reaction: type,
+    post: post.id,
+    comment: commentId,
+  }).catch((err) => console.error(`notify reaction:on-comment: ${err.message}`));
 
   // Devolvemos el conteo actualizado para que el frontend
   // no tenga que hacer otra petición.
